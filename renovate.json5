@@ -17,6 +17,11 @@
   ],
   "packageRules": [
     {
+      "description": "CI actions and tools run with write tokens. A human merges those.",
+      "matchManagers": ["github-actions", "mise"],
+      "automerge": false
+    },
+    {
       "matchManagers": ["dockerfile", "helm-values"],
       "minimumReleaseAge": "1 day",
       "minimumReleaseAgeBehaviour": "timestamp-optional"
