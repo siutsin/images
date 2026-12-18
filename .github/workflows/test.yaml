@@ -24,6 +24,8 @@ on:
       - 'Makefile'
       - 'mise.toml'
 
+permissions: {}
+
 jobs:
   test:
     runs-on: ubuntu-latest
