@@ -4,7 +4,7 @@ ARG UPSTREAM_REF=v3.27.3
 
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      gcc libsecret-1-dev pkg-config \
+      gcc libfido2-dev libsecret-1-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
@@ -16,7 +16,7 @@ FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0
 
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates gnupg libsecret-1-0 pass \
+      ca-certificates gnupg libfido2-1 libsecret-1-0 pass \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /build/Desktop-Bridge /usr/local/bin/bridge
