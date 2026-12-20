@@ -84,6 +84,7 @@ jobs:
             CONTEXT=$(yq '.context' "$CONFIG")
             DOCKERFILE=$(yq '.dockerfile' "$CONFIG")
             VERSION=$(yq '.version // ""' "$CONFIG")
+            PLATFORMS=$(yq '.platforms // "linux/amd64,linux/arm64"' "$CONFIG")
             TAG=""
 
             if [ -n "$VERSION" ]; then
@@ -126,7 +127,8 @@ jobs:
               --arg tag "$TAG" \
               --arg context "$CONTEXT" \
               --arg dockerfile "$DOCKERFILE" \
-              '. += [{name:$name,upstream:$upstream,tag:$tag,context:$context,dockerfile:$dockerfile}]')
+              --arg platforms "$PLATFORMS" \
+              '. += [{name:$name,upstream:$upstream,tag:$tag,context:$context,dockerfile:$dockerfile,platforms:$platforms}]')
           done
           echo "matrix={\"include\":$MATRIX}" >> "$GITHUB_OUTPUT"
 
@@ -197,6 +199,7 @@ jobs:
           BUILD_DOCKERFILE: ${{ matrix.dockerfile }}
           BUILD_UPSTREAM_REF: ${{ matrix.tag }}
           BUILD_TAGS: ${{ steps.tags.outputs.tags }}
+          BUILD_PLATFORMS: ${{ matrix.platforms }}
         run: |
           # Convert comma-separated tags into --tag arguments
           IFS=',' read -ra TAG_LIST <<< "$BUILD_TAGS"
@@ -207,9 +210,10 @@ jobs:
 
           # Build multi-platform image and push to GHCR
           docker buildx build \
-            --platform linux/amd64,linux/arm64 \
+            --platform "$BUILD_PLATFORMS" \
             --build-arg "UPSTREAM_REF=$BUILD_UPSTREAM_REF" \
             --file "$BUILD_DOCKERFILE" \
             "${TAG_ARGS[@]}" \
             --push \
             "$BUILD_CONTEXT"
+

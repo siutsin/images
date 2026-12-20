@@ -1,0 +1,23 @@
+# proton-bridge Docker Image
+
+Headless [Proton Mail Bridge](https://github.com/ProtonMail/proton-bridge)
+built from pinned upstream source with `make build-nogui`. No GUI, no
+self-update. amd64 only.
+
+State lives under `HOME` (`/data`): Bridge config, cache, the `pass`
+store and the GPG home. Mount a persistent volume there. The entrypoint
+creates a passphrase-free GPG key and `pass` store on first start, so
+the volume alone can unlock the mailbox. Protect it like the mailbox.
+
+First login is interactive and done by the account owner:
+
+```bash
+bridge --cli
+```
+
+After login, run with `--noninteractive`. IMAP (1143) and SMTP (1025)
+listen on loopback only. Never expose them.
+
+## Licence
+
+GPL-3.0, as upstream. Bridge runs unmodified.
