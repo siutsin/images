@@ -22,4 +22,3 @@ docker pull ghcr.io/siutsin/images/<name>:latest
 ## Licence
 
 MIT
-
