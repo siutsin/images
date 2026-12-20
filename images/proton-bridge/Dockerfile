@@ -22,6 +22,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /build/Desktop-Bridge /usr/local/bin/bridge
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 
+RUN mkdir -p /data && chmod 700 /data
+
 ENV HOME=/data
 ENTRYPOINT ["sh", "/usr/local/bin/entrypoint.sh"]
 CMD ["--noninteractive"]

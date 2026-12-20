@@ -200,7 +200,7 @@ def parse_structure(text):
             pos += 1
             return items
         if tok.startswith('"'):
-            return bytes(tok[1:-1], "utf-8").decode("unicode_escape")
+            return tok[1:-1].replace('\\"', '"').replace("\\\\", "\\")
         return None if tok == "NIL" else tok
 
     return parse()
@@ -280,9 +280,9 @@ def call_tool(name, args):
     started = time.monotonic()
     query = str(args.get("query", "")) if isinstance(args, dict) else ""
     try:
-        if not rate_ok():
-            raise RuntimeError("rate limited")
         with _lock:
+            if not rate_ok():
+                raise RuntimeError("rate limited")
             if name == "list_folders":
                 text, count, ids = FOLDER, 1, []
             elif name == "search":
