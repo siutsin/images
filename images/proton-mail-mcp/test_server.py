@@ -97,5 +97,66 @@ class TestWrapper(unittest.TestCase):
                          ["list_folders", "search", "get_message", "get_attachment_metadata"])
 
 
+
+class TestConnectAndHealth(unittest.TestCase):
+    def test_starttls_and_fingerprint(self):
+        calls = []
+
+        class FakeSock:
+            def getpeercert(self, binary_form=False):
+                import hashlib
+                return b"cert"
+
+        class Fake:
+            sock = FakeSock()
+            def __init__(self, host, port, timeout=None):
+                calls.append(("connect", host, port, timeout))
+            def starttls(self, ctx):
+                calls.append(("starttls",))
+            def login(self, user, password):
+                calls.append(("login", user))
+            def select(self, folder, readonly=False):
+                calls.append(("select", folder, readonly))
+                return "OK", [b"1"]
+
+        import hashlib
+        import imaplib
+        orig = (imaplib.IMAP4, server.USERNAME, server.PASSWORD, server.FINGERPRINT)
+        try:
+            imaplib.IMAP4 = Fake
+            server.USERNAME, server.PASSWORD = "a@example.com", "x"
+            server.FINGERPRINT = hashlib.sha256(b"cert").hexdigest()
+            server.connect(timeout=5)
+        finally:
+            imaplib.IMAP4, server.USERNAME, server.PASSWORD, server.FINGERPRINT = orig
+        self.assertEqual([c[0] for c in calls],
+                         ["connect", "starttls", "login", "select"])
+        self.assertEqual(calls[0][1:], ("127.0.0.1", 1143, 5))
+        self.assertTrue(calls[3][2])
+
+    def test_fingerprint_label_fails_closed(self):
+        good = ":".join(["ab"] * 32)
+        self.assertEqual(server.parse_fingerprint(good), "ab" * 32)
+        self.assertEqual(server.parse_fingerprint("SHA256 Fingerprint=" + good), "")
+
+    def test_healthz_never_blocks(self):
+        import time
+        server._health.update(at=-1000.0, ok=False, refreshing=False)
+        started = time.monotonic()
+        self.assertFalse(server.imap_ok())
+        self.assertLess(time.monotonic() - started, 1)
+        for _ in range(50):
+            if not server._health["refreshing"]:
+                break
+            time.sleep(0.1)
+        self.assertFalse(server._health["ok"])
+
+    def test_structure_caps(self):
+        with self.assertRaises(Exception):
+            server.parse_structure("(" * 30 + ")" * 30)
+        with self.assertRaises(Exception):
+            server.parse_structure("x" * 70000)
+
+
 if __name__ == "__main__":
     unittest.main()

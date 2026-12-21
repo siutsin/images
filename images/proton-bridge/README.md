@@ -9,6 +9,13 @@ store and the GPG home. Mount a persistent volume there. The entrypoint
 creates a passphrase-free GPG key and `pass` store on first start, so
 the volume alone can unlock the mailbox. Protect it like the mailbox.
 
+`setup-only` as first argument runs the same setup, then execs the
+rest without starting Bridge, for the interactive login pod:
+
+```bash
+setup-only sleep infinity
+```
+
 First login is interactive and done by the account owner:
 
 ```bash
