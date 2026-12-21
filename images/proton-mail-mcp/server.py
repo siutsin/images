@@ -22,7 +22,14 @@ HOST = "127.0.0.1"
 PORT = 1143
 USERNAME = os.environ.get("PROTON_ADDRESS", "")
 PASSWORD = os.environ.get("BRIDGE_PASSWORD", "")
-FINGERPRINT = re.sub(r"[^0-9a-f]", "", os.environ.get("BRIDGE_TLS_FINGERPRINT", "").lower())
+
+
+def parse_fingerprint(value):
+    cleaned = value.strip().replace(":", "").lower()
+    return cleaned if re.fullmatch(r"[0-9a-f]{64}", cleaned) else ""
+
+
+FINGERPRINT = parse_fingerprint(os.environ.get("BRIDGE_TLS_FINGERPRINT", ""))
 FOLDER = "INBOX"
 MAX_RESULTS = 20
 MAX_BODY = 262144
@@ -32,7 +39,7 @@ RATE_PER_MIN = 30
 _lock = threading.Lock()
 _id_key = secrets.token_bytes(32)
 _calls = []
-_health = {"at": 0.0, "ok": False}
+_health = {"at": -1000.0, "ok": False, "refreshing": False}
 
 
 KNOWN_TOOLS = ("list_folders", "search", "get_message", "get_attachment_metadata")
@@ -69,18 +76,25 @@ def close(imap):
             pass
 
 
-def connect():
+def connect(timeout=30):
     if not (USERNAME and PASSWORD and len(FINGERPRINT) == 64):
         raise RuntimeError("not configured")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    imap = imaplib.IMAP4_SSL(HOST, PORT, ssl_context=ctx, timeout=30)
-    der = imap.sock.getpeercert(binary_form=True)
-    if not hmac.compare_digest(hashlib.sha256(der).hexdigest(), FINGERPRINT):
-        imap.shutdown()
-        raise RuntimeError("tls fingerprint mismatch")
-    imap.login(USERNAME, PASSWORD)
+    imap = imaplib.IMAP4(HOST, PORT, timeout=timeout)
+    try:
+        imap.starttls(ctx)
+        der = imap.sock.getpeercert(binary_form=True)
+        if not hmac.compare_digest(hashlib.sha256(der).hexdigest(), FINGERPRINT):
+            raise RuntimeError("tls fingerprint mismatch")
+        imap.login(USERNAME, PASSWORD)
+    except Exception:
+        try:
+            imap.shutdown()
+        except Exception:
+            pass
+        raise
     typ, _ = imap.select(FOLDER, readonly=True)
     if typ != "OK":
         close(imap)
@@ -106,7 +120,7 @@ def header_text(msg, name):
 
 
 def fence(lines):
-    clean = [re.sub(r"-{3,}\s*(BEGIN|END) UNTRUSTED MAIL\s*-{3,}",
+    clean = [re.sub(r"(BEGIN|END) UNTRUSTED MAIL",
                     "[fence marker removed]", str(line), flags=re.I)
              for line in lines]
     return "\n".join([
@@ -120,7 +134,7 @@ def fetch_headers(imap, uids):
     if not uids:
         return []
     typ, data = imap.uid("fetch", ",".join(uids),
-                          "(RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
+                          "(RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)]<0.16384>)")
     if typ != "OK":
         raise RuntimeError("fetch failed")
     out = []
@@ -130,7 +144,7 @@ def fetch_headers(imap, uids):
         meta = item[0].decode(errors="replace")
         uid = re.search(r"UID (\d+)", meta)
         size = re.search(r"RFC822\.SIZE (\d+)", meta)
-        msg = BytesParser(policy=policy.default).parsebytes(item[1])
+        msg = BytesParser(policy=policy.default).parsebytes(item[1][:16384])
         out.append({
             "id": make_id(uid.group(1)) if uid else "",
             "uid": int(uid.group(1)) if uid else 0,
@@ -142,7 +156,9 @@ def fetch_headers(imap, uids):
 
 
 def tool_search(args):
-    query = "".join(c for c in str(args.get("query", "")) if c >= " " and c != "\x7f")[:200]
+    query = str(args.get("query", ""))[:200]
+    if any(ord(c) < 32 or ord(c) == 127 for c in query):
+        raise ValueError("bad query")
     days = min(max(int(args.get("days", 30)), 1), 365)
     limit = min(max(int(args.get("limit", 10)), 1), MAX_RESULTS)
     since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%d-%b-%Y")
@@ -154,7 +170,7 @@ def tool_search(args):
         typ, data = imap.uid("search", None, *criteria)
         if typ != "OK":
             raise RuntimeError("search failed")
-        uids = data[0].decode().split()[-limit:][::-1]
+        uids = data[0].decode(errors="ignore").split()[-20000:][-limit:][::-1]
         rows = fetch_headers(imap, uids)
     finally:
         close(imap)
@@ -196,7 +212,7 @@ def tool_get_message(args):
         typ, data = imap.uid("fetch", uid, f"(BODY.PEEK[]<0.{MAX_FETCH}>)")
         if typ != "OK" or not data or not isinstance(data[0], tuple):
             raise RuntimeError("fetch failed")
-        raw = data[0][1]
+        raw = data[0][1][:MAX_FETCH]
     finally:
         close(imap)
     msg = BytesParser(policy=policy.default).parsebytes(raw)
@@ -212,17 +228,23 @@ def tool_get_message(args):
 
 
 def parse_structure(text):
+    if len(text) > 65536:
+        raise ValueError("structure too large")
     tokens = re.findall(r'"(?:\\.|[^"\\])*"|[()]|[^\s()]+', text)
+    if len(tokens) > 10000:
+        raise ValueError("structure too large")
     pos = 0
 
-    def parse():
+    def parse(depth=0):
         nonlocal pos
+        if depth > 20:
+            raise ValueError("structure too deep")
         tok = tokens[pos]
         pos += 1
         if tok == "(":
             items = []
             while tokens[pos] != ")":
-                items.append(parse())
+                items.append(parse(depth + 1))
             pos += 1
             return items
         if tok.startswith('"'):
@@ -233,7 +255,7 @@ def parse_structure(text):
 
 
 def attachments(node, out):
-    if not isinstance(node, list) or not node:
+    if len(out) >= 50 or not isinstance(node, list) or not node:
         return
     if isinstance(node[0], list):
         for child in node:
@@ -279,8 +301,12 @@ def tool_attachment_metadata(args):
         if typ != "OK" or not data:
             raise RuntimeError("fetch failed")
         raw = data[0][0] if isinstance(data[0], tuple) else data[0]
+        if len(raw) > 65536:
+            raise RuntimeError("structure too large")
         text = raw.decode(errors="replace")
         start = text.find("BODYSTRUCTURE ")
+        if start == -1:
+            raise RuntimeError("structure missing")
         structure = parse_structure(text[start + 14:].rsplit(")", 1)[0] + ")")
     finally:
         close(imap)
@@ -339,20 +365,30 @@ def call_tool(name, args):
         return {"content": [{"type": "text", "text": msg}], "isError": True}
 
 
-def imap_ok():
-    now = time.monotonic()
-    if now - _health["at"] < 30:
-        return _health["ok"]
+def _refresh_health():
     ok = False
     try:
-        with _lock:
-            imap = connect()
-            close(imap)
-        ok = True
+        if _lock.acquire(blocking=False):
+            try:
+                imap = connect(timeout=5)
+                close(imap)
+                ok = True
+            finally:
+                _lock.release()
+        else:
+            _health["refreshing"] = False
+            return
     except Exception:
         ok = False
-    _health.update(at=now, ok=ok)
-    return ok
+    _health.update(at=time.monotonic(), ok=ok, refreshing=False)
+
+
+def imap_ok():
+    now = time.monotonic()
+    if now - _health["at"] >= 60 and not _health["refreshing"]:
+        _health["refreshing"] = True
+        threading.Thread(target=_refresh_health, daemon=True).start()
+    return _health["ok"]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -381,7 +417,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/mcp":
             return self.send_json(404, {"error": "not found"})
         try:
-            length = int(self.headers.get("Content-Length", 0))
+            length = int(self.headers["Content-Length"])
             if length < 0 or length > 65536:
                 raise ValueError("bad length")
             req = json.loads(self.rfile.read(length))
@@ -400,7 +436,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "initialize":
             result = {"protocolVersion": "2025-06-18",
                       "capabilities": {"tools": {}},
-                      "serverInfo": {"name": "proton-mail-mcp", "version": "0.1.1"}}
+                      "serverInfo": {"name": "proton-mail-mcp", "version": "0.1.2"}}
         elif method == "tools/list":
             result = {"tools": TOOLS}
         elif method == "tools/call":
