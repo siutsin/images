@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates gnupg libfido2-1 libsecret-1-0 pass \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /build/Desktop-Bridge /usr/local/bin/bridge
+COPY --from=builder /build/proton-bridge /usr/local/bin/bridge
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 
 RUN mkdir -p /data && chmod 700 /data
