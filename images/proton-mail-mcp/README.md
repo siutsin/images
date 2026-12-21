@@ -7,7 +7,9 @@ plain text out inside an untrusted-data fence, capped results and
 body size, no attachment download, no send path in code.
 
 Env: `PROTON_ADDRESS`, `BRIDGE_PASSWORD`, `BRIDGE_TLS_FINGERPRINT`
-(SHA-256 of the Bridge IMAP certificate), optional `IMAP_HOST`,
-`IMAP_PORT`, `PORT`.
+(SHA-256 of the Bridge IMAP certificate), optional `PORT`.
+IMAP is fixed to Bridge on `127.0.0.1:1143`.
+`/healthz` reports IMAP state in its body. `/readyz` returns 503
+until IMAP login works.
 
 Tests: `python3 -m unittest` in this directory.
