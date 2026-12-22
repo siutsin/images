@@ -2,7 +2,7 @@
 go = "1.27.5"
 golangci-lint = "2.16.0"
 node = "26.15.1"
-"aqua:astral-sh/uv" = "0.12.23"
+"aqua:astral-sh/uv" = "0.14.0"
 "npm:markdownlint-cli" = "0.50.1"
 "aqua:zizmorcore/zizmor" = "1.33.1"
 "pipx:yamllint" = "1.38.0"
