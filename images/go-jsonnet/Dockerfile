@@ -30,5 +30,7 @@ COPY --from=builder /build/jsonnet* /usr/local/bin/
 
 WORKDIR /workspace
 
+USER 65532
+
 ENTRYPOINT ["/usr/local/bin/jsonnet"]
 CMD ["--help"]

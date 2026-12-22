@@ -1,7 +1,7 @@
 .PHONY: lint-markdown
 lint-markdown: ## Check Markdown files with markdownlint
 	@echo "Checking Markdown files..."
-	@command -v markdownlint >/dev/null 2>&1 || { echo "Installing markdownlint-cli..."; npm install -g markdownlint-cli; }
+	@command -v markdownlint >/dev/null 2>&1 || { echo "markdownlint is required; install it before running make test"; exit 1; }
 	@markdownlint "**/*.md" --ignore node_modules/
 	@echo "Markdown linting passed!"
 
@@ -13,8 +13,8 @@ lint-zizmor: ## Run zizmor audit on workflows
 .PHONY: lint-yaml
 lint-yaml: ## Check YAML files with yamllint
 	@echo "Checking YAML files..."
-	@command -v yamllint >/dev/null 2>&1 || { echo "Installing yamllint..."; pip install yamllint; }
-	@yamllint .github/workflows/ || true
+	@command -v yamllint >/dev/null 2>&1 || { echo "yamllint is required; install it before running make test"; exit 1; }
+	@yamllint .github/workflows/
 	@echo "YAML linting passed!"
 
 .PHONY: lint-docker

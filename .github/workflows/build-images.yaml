@@ -12,6 +12,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: build-images-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   REGISTRY: ghcr.io
 
@@ -24,6 +28,12 @@ jobs:
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
+      - name: Require master for dispatch
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/master'
+        run: |
+          echo "::error::workflow_dispatch publishing is master only"
+          exit 1
+
       - name: Clone the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,6 +116,11 @@ jobs:
               exit 1
             fi
 
+            if ! echo "$TAG" | grep -Eq '^(v?[0-9]+(\.[0-9]+)*|[0-9a-f]{40})$'; then
+              echo "::error file=$CONFIG::Invalid upstream tag: $TAG"
+              exit 1
+            fi
+
             # On schedule/dispatch, skip if this tag is already in GHCR.
             # Push events always build to pick up base image updates.
             if [ "$EVENT_NAME" != "push" ] && [ -n "$TAG" ]; then
@@ -135,6 +150,9 @@ jobs:
   build:
     needs: discover
     if: needs.discover.outputs.matrix != '{"include":[]}'
+    concurrency:
+      group: build-image-${{ matrix.name }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     strategy:
       matrix: ${{ fromJson(needs.discover.outputs.matrix) }}

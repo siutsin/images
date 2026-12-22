@@ -7,6 +7,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: delete-untagged-images
+  cancel-in-progress: false
+
 jobs:
   clean-ghcr:
     runs-on: ubuntu-latest
