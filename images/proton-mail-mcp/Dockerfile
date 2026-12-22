@@ -12,6 +12,10 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH" go build -trimpath \
 
 FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
 
+# Source commit in this repo, set by the workflow.
+ARG UPSTREAM_SHA=
+LABEL org.opencontainers.image.revision="$UPSTREAM_SHA"
+
 COPY --from=builder /out/proton-mail-mcp /proton-mail-mcp
 USER 1000:1000
 EXPOSE 8080
