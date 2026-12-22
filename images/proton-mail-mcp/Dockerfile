@@ -1,7 +1,17 @@
-FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
-WORKDIR /app
-COPY server.py .
+ARG UPSTREAM_REF=dev
+
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN go mod download
+COPY *.go ./
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
+      -ldflags="-s -w -X main.version=$UPSTREAM_REF" -o /out/proton-mail-mcp .
+
+FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
+
+COPY --from=builder /out/proton-mail-mcp /proton-mail-mcp
 USER 1000:1000
 EXPOSE 8080
-ENTRYPOINT ["python3", "/app/server.py"]
+ENTRYPOINT ["/proton-mail-mcp"]
