@@ -59,6 +59,23 @@ class TestWrapper(unittest.TestCase):
             self.assertNotIn(banned, sent)
         self.assertIn("BODY.PEEK", sent)
 
+    def test_ids_when_uid_follows_header_data(self):
+        class BridgeIMAP(FakeIMAP):
+            def uid(self, command, *args):
+                if command == "search":
+                    return "OK", [b"7 8"]
+                if "HEADER.FIELDS" in args[-1]:
+                    head = RAW.split(b"\r\n\r\n")[0]
+                    return "OK", [(b"1 (RFC822.SIZE 300 BODY[HEADER] {10}", head), b" UID 7)",
+                                  (b"2 (RFC822.SIZE 400 BODY[HEADER] {10}", head), b" UID 8)"]
+                return super().uid(command, *args)
+
+        server.connect = lambda: BridgeIMAP()
+        text = server.call_tool("search", {})["content"][0]["text"]
+        ids = [line.split(" | ")[0] for line in text.splitlines() if " | " in line]
+        self.assertEqual(ids, [server.make_id("8"), server.make_id("7")])
+        self.assertFalse(server.call_tool("get_message", {"id": ids[0]})["isError"])
+
     def test_disposition_filename_and_text_attachment(self):
         FakeIMAP.structure = DISPOSITION_ONLY.encode()
         result = server.call_tool("get_attachment_metadata",
