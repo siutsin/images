@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -425,6 +426,14 @@ func parseFingerprint(v string) []byte {
 	return sum
 }
 
+// listenAddr is loopback unless BIND_ADDR opts in to a wider bind. The
+// server has no auth of its own, so a wider bind needs a gated route in
+// front of it.
+func listenAddr() string {
+	return net.JoinHostPort(cmp.Or(os.Getenv("BIND_ADDR"), "127.0.0.1"),
+		cmp.Or(os.Getenv("PORT"), "8080"))
+}
+
 func main() {
 	s := newServer(config{
 		addr:        "127.0.0.1:1143",
@@ -439,7 +448,7 @@ func main() {
 		}
 	}()
 	srv := &http.Server{
-		Addr:        ":" + cmp.Or(os.Getenv("PORT"), "8080"),
+		Addr:        listenAddr(),
 		Handler:     s.handler(),
 		ReadTimeout: 10 * time.Second,
 	}

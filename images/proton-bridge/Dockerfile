@@ -18,14 +18,15 @@ FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0
 # Package versions follow the pinned base image.
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates gnupg libfido2-1 libsecret-1-0 openssl pass \
+      ca-certificates gnupg libfido2-1 libsecret-1-0 pass \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /build/bridge /usr/local/bin/bridge
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 
-RUN mkdir -p /data && chmod 700 /data
+RUN mkdir -p /data && chown 1000:1000 /data && chmod 700 /data
 
 ENV HOME=/data
+USER 1000:1000
 ENTRYPOINT ["sh", "/usr/local/bin/entrypoint.sh"]
 CMD ["--noninteractive"]

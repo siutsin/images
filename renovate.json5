@@ -34,6 +34,50 @@
       "description": "Vulnerability fixes ship at once. The age wait stays for all other updates.",
       "matchJsonata": ["$exists(vulnerabilityFixVersion) or $exists(isVulnerabilityAlert)"],
       "minimumReleaseAge": null
+    },
+    {
+      "description": "Hand-pinned deps move on purpose. A human merges those.",
+      "matchManagers": ["custom.regex"],
+      "automerge": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Watch the pinned generic-device-plugin commit in build.yaml and the Dockerfile default.",
+      "managerFilePatterns": [
+        "/images/generic-device-plugin/build\\.yaml$/",
+        "/images/generic-device-plugin/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "version: (?<currentDigest>[0-9a-f]{40})",
+        "ARG UPSTREAM_REF=(?<currentDigest>[0-9a-f]{40})"
+      ],
+      "currentValueTemplate": "main",
+      "depNameTemplate": "squat/generic-device-plugin",
+      "packageNameTemplate": "https://github.com/squat/generic-device-plugin",
+      "datasourceTemplate": "git-refs"
+    },
+    {
+      "customType": "regex",
+      "description": "Watch the hand-bumped Go modules in the generic-device-plugin build.",
+      "managerFilePatterns": ["/images/generic-device-plugin/Dockerfile$/"],
+      "matchStrings": [
+        "(?<depName>google\\.golang\\.org/grpc|golang\\.org/x/net|golang\\.org/x/text)@(?<currentValue>v[0-9]+(?:\\.[0-9]+)*)"
+      ],
+      "datasourceTemplate": "go",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "Watch the proton-bridge Dockerfile default ref. The publish workflow resolves the newest tag itself.",
+      "managerFilePatterns": ["/images/proton-bridge/Dockerfile$/"],
+      "matchStrings": [
+        "ARG UPSTREAM_REF=(?<currentValue>v[0-9]+(?:\\.[0-9]+)*)"
+      ],
+      "depNameTemplate": "ProtonMail/proton-bridge",
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "semver"
     }
   ]
 }
