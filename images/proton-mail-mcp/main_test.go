@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -44,6 +46,10 @@ type fakeBridge struct {
 	addr      string
 	structure string
 	uids      string
+	fail      string // Command prefix that gets NO.
+	inject    string // Plaintext sent with the STARTTLS reply.
+	body      string // Replaces the mail for UID 7.
+	size      string // Replaces the size for UID 7.
 
 	mu       sync.Mutex
 	commands []string
@@ -113,7 +119,17 @@ func (b *fakeBridge) serve(conn net.Conn) {
 		b.mu.Lock()
 		b.commands = append(b.commands, command)
 		b.mu.Unlock()
-		if _, err := io.WriteString(conn, b.reply(command)+tag+" OK done\r\n"); err != nil {
+		reply := b.reply(command) + tag + " OK done\r\n"
+		if b.fail != "" && strings.HasPrefix(command, b.fail) {
+			reply = tag + " NO denied\r\n"
+		}
+		if b.size != "" {
+			reply = strings.Replace(reply, "RFC822.SIZE 700 ", "RFC822.SIZE "+b.size+" ", 1)
+		}
+		if command == "STARTTLS" {
+			reply += b.inject
+		}
+		if _, err := io.WriteString(conn, reply); err != nil {
 			return
 		}
 		if command == "STARTTLS" {
@@ -134,7 +150,7 @@ func (b *fakeBridge) reply(command string) string {
 	case strings.Contains(command, "BODYSTRUCTURE"):
 		return "* 1 FETCH (BODYSTRUCTURE " + b.structure + " UID 7)\r\n"
 	case strings.Contains(command, "BODY.PEEK[]"):
-		return literal(7, "BODY[]<0>", rawMail) + literal(8, "BODY[]<0>", rawJapanese)
+		return literal(7, "BODY[]<0>", cmp.Or(b.body, rawMail)) + literal(8, "BODY[]<0>", rawJapanese)
 	}
 	return ""
 }
@@ -186,7 +202,8 @@ func TestToolsAreReadOnly(t *testing.T) {
 		t.Errorf("got %q, want %q", sent[:3], want)
 	}
 	all := strings.Join(sent, "\n")
-	mustContain(t, all, `TEXT "a\"b\\"`)
+	mustContain(t, all, "UID SEARCH SINCE "+time.Now().UTC().AddDate(0, 0, -7).Format("02-Jan-2006")+` TEXT "a\"b\\"`,
+		"UID FETCH 8,7 (", "<0.524288>")
 	for _, banned := range []string{"SELECT", "STORE", "EXPUNGE", "COPY", "MOVE", "APPEND", "DELETE", "RENAME", "CREATE", " BODY["} {
 		if strings.Contains(all, banned) {
 			t.Errorf("sent %s", banned)
@@ -236,6 +253,7 @@ func TestInvalidRequests(t *testing.T) {
 		"missing id":        {"get_message", nil},
 		"unknown tool":      {"send", nil},
 		"command injection": {"search", arguments{"query": "x\"\r\na9 STORE 1 +FLAGS (\\Seen)"}},
+		"blank query":       {"search", arguments{"query": "\u3000"}},
 		"bad number":        {"search", arguments{"days": "NaN"}},
 	} {
 		if text, isErr := call(t, s, tc.tool, tc.args); !isErr || text != "invalid request" {
@@ -343,20 +361,25 @@ func TestAttachments(t *testing.T) {
 func TestPlainBody(t *testing.T) {
 	long := strings.Repeat("a", 5000)
 	for name, tc := range map[string]struct{ raw, want string }{
-		"no headers match":  {"X: y\r\n\r\nhi\r\nthere", "hi\nthere"},
-		"html":              {"Content-Type: text/html\n\n<script>alert(1)</script><p>hi &amp; bye</p>", " hi & bye "},
-		"plain before html": {"Content-Type: multipart/alternative; boundary=\"a b\"\n\n--a b\nContent-Type: text/html\n\n<p>h</p>\n--a b\n\np\n--a b--\n", "p"},
-		"cut in base64":     {"Content-Type: multipart/mixed; boundary=b\n\n--b\n\nbody\n--b\nContent-Type: text/plain\nContent-Transfer-Encoding: base64\n\naGVsbG8gd29ybG", "body\nhello worl"},
-		"quoted-printable":  {"Content-Transfer-Encoding: quoted-printable\n\n=E2=82=AC a=zz " + long + "=\nend\x01", "€ a=zz " + long + "end\x01"},
-		"windows-1252":      {"Content-Type: text/plain; charset=windows-1252\n\n\x80 \xe9", "€ é"},
-		"gb2312":            {"Content-Type: text/plain; charset=gb2312\nContent-Transfer-Encoding: base64\n\nxOO6ww==", "你好"},
-		"big5":              {"Content-Type: text/plain; charset=\"Big5\"\n\n\xa7\x41\xa6\x6e", "你好"},
-		"shift-jis":         {"Content-Type: text/plain; charset=Shift_JIS\n\n\x93\xfa\x96\x7b", "日本"},
-		"iso-2022-jp":       {"Content-Type: text/plain; charset=iso-2022-jp\n\n\x1b$BF|K\\\x1b(B", "日本"},
-		"euc-jp":            {"Content-Type: text/plain; charset=euc-jp\n\n\xc6\xfc\xcb\xdc", "日本"},
-		"unknown charset":   {"Content-Type: text/plain; charset=x-none\n\nabc", "[unsupported charset x-none]\nabc"},
-		"inline message":    {"Content-Type: message/rfc822\n\nSubject: in\n\ninner", "inner"},
-		"only attachment":   {"Content-Disposition: attachment; filename=a.txt\n\nsecret", "(no plain text body)"},
+		"no headers match":    {"X: y\r\n\r\nhi\r\nthere", "hi\nthere"},
+		"html":                {"Content-Type: text/html\n\n<script>alert(1)</script><p>hi &amp; bye</p>", " hi & bye "},
+		"plain before html":   {"Content-Type: multipart/alternative; boundary=\"a b\"\n\n--a b\nContent-Type: text/html\n\n<p>h</p>\n--a b\n\np\n--a b--\n", "p"},
+		"cut in base64":       {"Content-Type: multipart/mixed; boundary=b\n\n--b\n\nbody\n--b\nContent-Type: text/plain\nContent-Transfer-Encoding: base64\n\naGVsbG8gd29ybG", "body\nhello worl"},
+		"quoted-printable":    {"Content-Transfer-Encoding: quoted-printable\n\n=E2=82=AC a=zz " + long + "=\nend\x01", "€ a=zz " + long + "end\x01"},
+		"base64 padded twice": {"Content-Transfer-Encoding: base64\n\n5L2g5aW9IQ==\n5LiW55WM", "你好!世界"},
+		"empty plain part":    {"Content-Type: multipart/alternative; boundary=b\n\n--b\n\n \n--b\nContent-Type: text/html\n\n<p>code</p>\n--b--", " code "},
+		"part without blank":  {"Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/plain\nHello there\n\nsecond\n--b--", "Hello there\n\nsecond"},
+		"cp936":               {"Content-Type: text/plain; charset=cp936\n\n\xc4\xe3\xba\xc3", "你好"},
+		"hz-gb-2312":          {"Content-Type: text/plain; charset=HZ-GB-2312\n\n~{Dc:C~}", "你好"},
+		"windows-1252":        {"Content-Type: text/plain; charset=windows-1252\n\n\x80 \xe9", "€ é"},
+		"gb2312":              {"Content-Type: text/plain; charset=gb2312\nContent-Transfer-Encoding: base64\n\nxOO6ww==", "你好"},
+		"big5":                {"Content-Type: text/plain; charset=\"Big5\"\n\n\xa7\x41\xa6\x6e", "你好"},
+		"shift-jis":           {"Content-Type: text/plain; charset=Shift_JIS\n\n\x93\xfa\x96\x7b", "日本"},
+		"iso-2022-jp":         {"Content-Type: text/plain; charset=iso-2022-jp\n\n\x1b$BF|K\\\x1b(B", "日本"},
+		"euc-jp":              {"Content-Type: text/plain; charset=euc-jp\n\n\xc6\xfc\xcb\xdc", "日本"},
+		"unknown charset":     {"Content-Type: text/plain; charset=x-none\n\nabc", "[unsupported charset x-none]\nabc"},
+		"inline message":      {"Content-Type: message/rfc822\n\nSubject: in\n\ninner", "inner"},
+		"only attachment":     {"Content-Disposition: attachment; filename=a.txt\n\nsecret", "(no plain text body)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := plainBody([]byte(tc.raw)); got != tc.want {
@@ -377,6 +400,10 @@ func TestSummary(t *testing.T) {
 		"windows-1252 word": {"Subject: =?windows-1252?q?=80?=\r\n", "", "€"},
 		"gb2312 word":       {"Subject: =?gb2312?b?xOO6ww==?=\r\n", "", "你好"},
 		"iso-2022-jp word":  {"Subject: =?ISO-2022-JP?B?GyRCRnxLXBsoQg==?=\r\n", "", "日本"},
+		"split character":   {"Subject: Re: =?gb2312?B?xOO6?= =?gb2312?B?w8rAvec=?= ok\r\n", "", "Re: 你好世界 ok"},
+		"missing padding":   {"Subject: =?utf-8?B?5L2g5aW9IQ?=\r\n", "", "你好!"},
+		"language suffix":   {"Subject: =?utf-8*zh?Q?a_=E4=BD=A0?=\r\n", "", "a 你"},
+		"one unknown word":  {"Subject: =?x-none?q?a?= =?utf-8?q?b?=\r\n", "", "=?x-none?q?a?=b"},
 		"unknown charset":   {"Subject: =?x-none?b?xOM=?=\r\n", "", "=?x-none?b?xOM=?="},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -385,6 +412,78 @@ func TestSummary(t *testing.T) {
 				t.Errorf("got %q, %q", from, subject)
 			}
 		})
+	}
+}
+
+func TestHostileMailIsFast(t *testing.T) {
+	started := time.Now()
+	plainBody([]byte("Content-Type: text/html\n\n" + strings.Repeat("<script <style></style>", maxFetch/23)))
+	summary([]byte("Subject: x\n" + strings.Repeat(" \n", maxFetch/2)))
+	cleanField(strings.Repeat("=?gb2312?B?xOO6?= ", maxFetch/18), 300)
+	if took := time.Since(started); took > 5*time.Second {
+		t.Errorf("took %v", took)
+	}
+}
+
+func TestClientLeaves(t *testing.T) {
+	ln := listen(t) // It accepts no connection, so the greeting never comes.
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	started := time.Now()
+	cfg := config{ln.Addr().String(), "u", "p", make([]byte, sha256.Size)}
+	if _, err := connect(ctx, cfg, 10*time.Second, 10*time.Second); err == nil || time.Since(started) > 5*time.Second {
+		t.Errorf("got %v after %v", err, time.Since(started))
+	}
+}
+
+func TestIMAPFailures(t *testing.T) {
+	for name, tc := range map[string]struct{ fail, inject, body, want string }{
+		"login denied":             {fail: "LOGIN", want: "imap LOGIN failed"},
+		"search denied":            {fail: "UID", want: "imap UID failed"},
+		"plaintext after STARTTLS": {inject: "* OK injected\r\n", want: "plaintext data after STARTTLS"},
+		"oversized literal":        {body: strings.Repeat("a", maxFetch+1), want: "imap literal too large"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, b, audit := newTestServer(t)
+			b.fail, b.inject, b.body = tc.fail, tc.inject, tc.body
+			if _, isErr := call(t, s, "get_message", arguments{"id": s.makeID(7)}); !isErr {
+				t.Error("want an error")
+			}
+			mustContain(t, audit.String(), tc.want, shortHash(s.makeID(7)))
+			if tc.fail == "LOGIN" {
+				s.ready.Store(true)
+				if s.checkHealth(t.Context()); s.ready.Load() {
+					t.Error("ready without login")
+				}
+			}
+		})
+	}
+}
+
+func TestLimits(t *testing.T) {
+	s, b, audit := newTestServer(t)
+	b.body = "\r\n" + strings.Repeat("a", maxBody+9)
+	text, _ := call(t, s, "get_message", arguments{"id": s.makeID(7)})
+	if strings.Count(text, "a") < maxBody || strings.Count(text, "a") > maxBody+50 || !strings.Contains(text, "\n[truncated]\n") {
+		t.Errorf("got %d bytes", len(text))
+	}
+	b.body, b.size = "", "999999"
+	text, _ = call(t, s, "get_message", arguments{"id": s.makeID(7)})
+	mustContain(t, text, "hello", "\n[truncated]\n")
+	if _, isErr := call(t, s, "search", arguments{"query": strings.Repeat("q", 300), "days": 9999, "limit": 1}); isErr {
+		t.Error("search failed")
+	}
+	mustContain(t, strings.Join(b.sent(), "\n"), "UID FETCH 8 (",
+		time.Now().UTC().AddDate(0, 0, -maxDays).Format("02-Jan-2006")+` TEXT "`+strings.Repeat("q", 200)+`"`)
+	mustContain(t, audit.String(), shortHash(strings.Repeat("q", 300)))
+	if n, err := (arguments{"limit": 999}).number("limit", 1, maxResults); n != maxResults || err != nil {
+		t.Errorf("got %d, %v", n, err)
+	}
+	for range ratePerMin {
+		s.calls = append(s.calls, time.Now().Add(-time.Minute))
+	}
+	if _, isErr := call(t, s, "list_folders", nil); isErr {
+		t.Error("old calls still count")
 	}
 }
 
@@ -411,6 +510,7 @@ func TestHTTP(t *testing.T) {
 		{"POST", "/mcp", `{"id":1,"method":"initialize","params":{"protocolVersion":"x"}}`, 200, `"name":"proton-mail-mcp"`},
 		{"POST", "/mcp", `{"id":"a","method":"ping"}`, 200, `{"id":"a","jsonrpc":"2.0","result":{}}`},
 		{"POST", "/mcp", `{"id":1,"method":"nope"}`, 200, "-32601"},
+		{"POST", "/mcp", `{"id":7,"method":"tools/call","params":{"name":"search","arguments":"{}"}}`, 200, `{"error":{"code":-32602,"message":"invalid params"},"id":7`},
 		{"POST", "/mcp", `{"id":1,"method":"tools/list"}`, 200, `"get_attachment_metadata"`},
 		{"POST", "/mcp", `{"id":1,"method":"tools/call","params":{"name":"search","arguments":{"limit":5,"query":12345678}}}`, 200, `"isError":false`},
 	} {

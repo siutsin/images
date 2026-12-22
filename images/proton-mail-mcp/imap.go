@@ -99,6 +99,9 @@ func connect(ctx context.Context, cfg config, idle, total time.Duration) (*sessi
 	if err != nil {
 		return nil, err
 	}
+	context.AfterFunc(ctx, func() {
+		_ = raw.Close() //nolint:errcheck // This only unblocks a call that the client left.
+	})
 	conn := deadlineConn{raw, idle, time.Now().Add(total)}
 	s := &session{conn: conn, r: bufio.NewReaderSize(conn, maxLine)}
 	if err := s.open(ctx, cfg); err != nil {

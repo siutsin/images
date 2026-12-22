@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/hmac"
@@ -142,7 +143,7 @@ func (s *server) connect(ctx context.Context) (*session, error) {
 
 func (s *server) search(ctx context.Context, args arguments) (result, error) {
 	query := truncate(args.text("query"), 200)
-	if strings.ContainsFunc(query, unicode.IsControl) {
+	if strings.ContainsFunc(query, unicode.IsControl) || (query != "" && squash(query) == "") {
 		return result{}, errInvalid
 	}
 	days, err := args.number("days", 30, maxDays)
@@ -179,7 +180,7 @@ func (s *server) search(ctx context.Context, args arguments) (result, error) {
 }
 
 func summary(raw []byte) (from, subject, date string) {
-	header, _ := splitHeader([]byte(strings.ReplaceAll(string(raw), "\r\n", "\n")))
+	header, _ := splitHeader(bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n")), false)
 	return cleanField(header["from"], 300), cleanField(header["subject"], 300), cleanField(header["date"], 300)
 }
 
@@ -259,6 +260,9 @@ func (s *server) rateOK() bool {
 func (s *server) run(ctx context.Context, name string, args arguments) (result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return result{}, ctx.Err() // The client left while the call waited.
+	}
 	if !s.rateOK() {
 		return result{}, errRate
 	}
@@ -349,17 +353,17 @@ func writeJSON(w http.ResponseWriter, code int, payload any) {
 type rpcRequest struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
-	Params struct {
-		Name      string    `json:"name"`
-		Arguments arguments `json:"arguments"`
-	} `json:"params"`
+	Params json.RawMessage `json:"params"`
+}
+
+type callParams struct {
+	Name      string    `json:"name"`
+	Arguments arguments `json:"arguments"`
 }
 
 func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	var req rpcRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequest))
-	decoder.UseNumber()
-	if err := decoder.Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequest)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": nil,
 			"error": map[string]any{"code": -32700, "message": "parse error"}})
 		return
@@ -379,7 +383,14 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	case "tools/list":
 		reply["result"] = map[string]any{"tools": json.RawMessage(tools)}
 	case "tools/call":
-		reply["result"] = s.callTool(r.Context(), req.Params.Name, req.Params.Arguments)
+		var params callParams
+		decoder := json.NewDecoder(bytes.NewReader(req.Params))
+		decoder.UseNumber()
+		if err := decoder.Decode(&params); err != nil {
+			reply["error"] = map[string]any{"code": -32602, "message": "invalid params"}
+			break
+		}
+		reply["result"] = s.callTool(r.Context(), params.Name, params.Arguments)
 	case "ping":
 		reply["result"] = map[string]any{}
 	default:

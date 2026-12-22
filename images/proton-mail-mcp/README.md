@@ -16,9 +16,11 @@ returns 503 until IMAP login works. Bridge IMAP is STARTTLS on
 
 Written in Go on a distroless base. The only module is
 `golang.org/x/text`, which decodes Chinese, Japanese and other legacy
-charsets. A query with non-ASCII text matches the decoded text of the
-newest 2000 messages in the date window, because Bridge only matches
-raw message bytes. An unknown charset shows an `[unsupported charset x]` note
-in the body.
+charsets. An unknown charset, such as UTF-7 or ISO-2022-KR, shows an
+`[unsupported charset x]` note in the body.
+
+Bridge only matches raw message bytes, so a query with non-ASCII text
+is matched here instead, against the decoded text of the newest 2000
+messages in the date window. It reads the first 512 KiB of each one.
 
 Checks: `make lint-go test-go` in the repository root.

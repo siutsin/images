@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"io"
-	"mime"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,6 +15,7 @@ import (
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/htmlindex"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 const (
@@ -26,34 +25,38 @@ const (
 )
 
 var (
-	htmlDropRE = regexp.MustCompile(`(?is)<script.*?</script>|<style.*?</style>`)
+	// Without \z, unclosed elements make the search take quadratic time.
+	htmlDropRE = regexp.MustCompile(`(?is)<script.*?(?:</script>|\z)|<style.*?(?:</style>|\z)`)
 	htmlTagRE  = regexp.MustCompile(`(?s)<[^>]+>`)
 	spacesRE   = regexp.MustCompile(`[ \t]+`)
 	boundaryRE = regexp.MustCompile(`(?i);\s*boundary\s*=\s*(?:"([^"]*)"|([^\s;]+))`)
 	charsetRE  = regexp.MustCompile(`(?i);\s*charset\s*=\s*(?:"([^"]*)"|([^\s;]+))`)
+	wordRE     = regexp.MustCompile(`=\?([^?\s]+)\?([bBqQ])\?([^?]*)\?=`)
 	tokenRE    = regexp.MustCompile(`"(?:\\.|[^"\\])*"|[()]|[^\s()"]+`)
 )
 
-var words = mime.WordDecoder{CharsetReader: func(charset string, r io.Reader) (io.Reader, error) {
-	raw, err := io.ReadAll(r)
-	if err != nil {
-		return nil, err
-	}
-	text, ok := toUTF8(raw, charset)
-	if !ok {
-		return nil, errors.New("unsupported charset")
-	}
-	return strings.NewReader(text), nil
-}}
+// charsetAliases holds names that htmlindex does not know.
+var charsetAliases = map[string]string{
+	"cp932": "shift_jis", "cp936": "gbk", "ms936": "gbk", "euc-cn": "gbk",
+	"cp949": "euc-kr", "cp950": "big5", "eucjp": "euc-jp", "eucjis": "euc-jp",
+	"iso-2022-jp-1": "iso-2022-jp", "iso-2022-jp-2": "iso-2022-jp", "iso-2022-jp-3": "iso-2022-jp",
+}
 
 // toUTF8 reports false when it cannot decode the charset.
 func toUTF8(raw []byte, charset string) (string, bool) {
-	switch strings.ToLower(charset) {
-	case "", "utf-8", "utf8", "us-ascii", "ascii":
+	name, _, _ := strings.Cut(strings.ToLower(charset), "*") // RFC 2231 allows a language after "*".
+	enc := simplifiedchinese.HZGB2312
+	switch name {
+	case "", "utf-8", "utf8", "utf_8", "us-ascii", "ascii":
 		return strings.ToValidUTF8(string(raw), "\uFFFD"), true
+	case "hz-gb-2312", "hz":
+	default:
+		var err error
+		if enc, err = htmlindex.Get(cmp.Or(charsetAliases[name], name)); err != nil {
+			enc = encoding.Replacement
+		}
 	}
-	enc, err := htmlindex.Get(charset)
-	if err == nil && enc != encoding.Replacement {
+	if enc != encoding.Replacement {
 		if text, err := enc.NewDecoder().Bytes(raw); err == nil {
 			return string(text), true
 		}
@@ -61,18 +64,52 @@ func toUTF8(raw []byte, charset string) (string, bool) {
 	return strings.ToValidUTF8(string(raw), "\uFFFD"), false
 }
 
+// decodeWords decodes RFC 2047 words. It joins the bytes of adjacent words
+// before it decodes the charset, because mailers split characters between
+// words. mime.WordDecoder decodes each word alone and rejects bad base64.
+func decodeWords(value string) string {
+	var out strings.Builder
+	var raw []byte
+	var charset string
+	start, pos := 0, 0 // The words in raw are value[start:pos].
+	flush := func() {
+		text, ok := toUTF8(raw, charset)
+		if !ok {
+			text = value[start:pos]
+		}
+		out.WriteString(text)
+		raw = nil
+	}
+	for _, m := range wordRE.FindAllStringSubmatchIndex(value, -1) {
+		gap, name, data := value[pos:m[0]], strings.ToLower(value[m[2]:m[3]]), []byte(value[m[6]:m[7]])
+		joined := pos > 0 && strings.TrimSpace(gap) == ""
+		if !joined || name != charset {
+			flush()
+			start = m[0]
+		}
+		if !joined {
+			out.WriteString(gap)
+		}
+		if strings.EqualFold(value[m[4]:m[5]], "b") {
+			raw = append(raw, decodeBase64(data)...)
+		} else {
+			raw = appendUnescaped(raw, bytes.ReplaceAll(data, []byte("_"), []byte(" ")))
+		}
+		charset, pos = name, m[1]
+	}
+	flush()
+	return out.String() + value[pos:]
+}
+
 // cleanField decodes a header value and makes it one line of at most limit
 // characters. Decoding comes first, because encoded words can hold newlines.
 func cleanField(value string, limit int) string {
-	if decoded, err := words.DecodeHeader(value); err == nil {
-		value = decoded
-	}
 	value = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
 		}
 		return r
-	}, strings.ToValidUTF8(value, "\uFFFD"))
+	}, strings.ToValidUTF8(decodeWords(value), "\uFFFD"))
 	return truncate(strings.Join(strings.Fields(value), " "), limit)
 }
 
@@ -84,31 +121,38 @@ func truncate(value string, limit int) string {
 }
 
 // splitHeader is lenient: it skips malformed lines, so that a bad line cannot
-// hide the headers after it. Keys are lower case and the first value wins.
-func splitHeader(raw []byte) (map[string]string, []byte) {
+// hide the headers after it. In a MIME part, a malformed line starts the body,
+// because some mailers omit the blank line. Keys are lower case and the first
+// value wins.
+func splitHeader(raw []byte, part bool) (map[string]string, []byte) {
 	header := map[string]string{}
-	key, value := "", ""
+	key := ""
+	var value []byte
 	store := func() {
 		if _, seen := header[key]; key != "" && !seen {
-			header[key] = strings.TrimSpace(value)
+			header[key] = string(bytes.TrimSpace(value))
 		}
 	}
 	for len(raw) > 0 {
-		var line []byte
-		line, raw, _ = bytes.Cut(raw, []byte("\n"))
+		line, rest, _ := bytes.Cut(raw, []byte("\n"))
 		if len(line) == 0 {
+			raw = rest
 			break
 		}
 		if line[0] == ' ' || line[0] == '\t' {
-			value += string(line)
+			value = append(value, line...)
+			raw = rest
 			continue
 		}
-		name, rest, ok := strings.Cut(string(line), ":")
-		if !ok {
-			continue
+		name, text, ok := bytes.Cut(line, []byte(":"))
+		if !ok && part {
+			break
 		}
-		store()
-		key, value = strings.ToLower(strings.TrimSpace(name)), rest
+		raw = rest
+		if ok {
+			store()
+			key, value = strings.ToLower(string(bytes.TrimSpace(name))), bytes.Clone(text)
+		}
 	}
 	store()
 	return header, raw
@@ -168,7 +212,7 @@ func collectText(raw []byte, depth int, plain, htm *[]string) {
 		*plain = append(*plain, "[nested parts omitted]")
 		return
 	}
-	header, body := splitHeader(raw)
+	header, body := splitHeader(raw, depth > 0)
 	contentType := header["content-type"]
 	mediaType, _, _ := strings.Cut(strings.ToLower(contentType), ";")
 	mediaType = strings.TrimSpace(mediaType)
@@ -184,10 +228,18 @@ func collectText(raw []byte, depth int, plain, htm *[]string) {
 		collectText(decodeTransfer(body, header), depth+1, plain, htm)
 	case strings.TrimSpace(disposition) == "attachment":
 	case mediaType == "text/html":
-		*htm = append(*htm, partText(body, header))
+		*htm = appendText(*htm, partText(body, header))
 	case mediaType == "text/plain", !strings.Contains(mediaType, "/"):
-		*plain = append(*plain, partText(body, header))
+		*plain = appendText(*plain, partText(body, header))
 	}
+}
+
+// appendText skips blank text, so that an empty plain part cannot hide HTML.
+func appendText(list []string, text string) []string {
+	if strings.TrimSpace(text) == "" {
+		return list
+	}
+	return append(list, text)
 }
 
 func partText(body []byte, header map[string]string) string {
@@ -202,22 +254,31 @@ func partText(body []byte, header map[string]string) string {
 func decodeTransfer(body []byte, header map[string]string) []byte {
 	switch strings.ToLower(header["content-transfer-encoding"]) {
 	case "base64":
-		clean := bytes.Map(func(r rune) rune {
-			if r < 0x80 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '+' || r == '/') {
-				return r
-			}
-			return -1
-		}, body)
-		if len(clean)%4 == 1 {
-			clean = clean[:len(clean)-1]
-		}
-		if out, err := base64.RawStdEncoding.DecodeString(string(clean)); err == nil {
-			return out
-		}
+		return decodeBase64(body)
 	case "quoted-printable":
 		return decodeQuotedPrintable(body)
 	}
 	return body
+}
+
+// decodeBase64 skips other characters, and decodes each padded run alone.
+func decodeBase64(body []byte) []byte {
+	clean := bytes.Map(func(r rune) rune {
+		if r < 0x80 && (unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("+/=", r)) {
+			return r
+		}
+		return -1
+	}, body)
+	var out []byte
+	for run := range bytes.SplitSeq(clean, []byte("=")) {
+		if len(run)%4 == 1 {
+			run = run[:len(run)-1]
+		}
+		if decoded, err := base64.RawStdEncoding.AppendDecode(out, run); err == nil {
+			out = decoded
+		}
+	}
+	return out
 }
 
 // decodeQuotedPrintable keeps bad escapes as they are. mime/quotedprintable
