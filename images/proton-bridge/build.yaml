@@ -2,4 +2,3 @@ upstream: https://github.com/ProtonMail/proton-bridge.git
 strategy: latest-tag
 context: images/proton-bridge
 dockerfile: images/proton-bridge/Dockerfile
-platforms: linux/amd64
