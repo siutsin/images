@@ -138,10 +138,12 @@ def fetch_headers(imap, uids):
     if typ != "OK":
         raise RuntimeError("fetch failed")
     out = []
-    for item in data:
+    for item, after in zip(data, [*data[1:], b""]):
         if not isinstance(item, tuple):
             continue
-        meta = item[0].decode(errors="replace")
+        # Bridge sends the UID after the header data, not before it.
+        tail = after if isinstance(after, bytes) else b""
+        meta = (item[0] + tail).decode(errors="replace")
         uid = re.search(r"UID (\d+)", meta)
         size = re.search(r"RFC822\.SIZE (\d+)", meta)
         msg = BytesParser(policy=policy.default).parsebytes(item[1][:16384])
