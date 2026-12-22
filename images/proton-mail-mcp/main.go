@@ -33,7 +33,6 @@ const (
 	maxBody    = 256 << 10
 	maxRequest = 64 << 10
 	ratePerMin = 30
-	headerPeek = "[HEADER.FIELDS (FROM SUBJECT DATE)]<0.16384>"
 )
 
 var (
@@ -143,10 +142,8 @@ func (s *server) connect(ctx context.Context) (*session, error) {
 
 func (s *server) search(ctx context.Context, args arguments) (result, error) {
 	query := truncate(args.text("query"), 200)
-	for _, r := range query {
-		if r > unicode.MaxASCII || unicode.IsControl(r) {
-			return result{}, errInvalid
-		}
+	if strings.ContainsFunc(query, unicode.IsControl) {
+		return result{}, errInvalid
 	}
 	days, err := args.number("days", 30, maxDays)
 	if err != nil {
@@ -161,15 +158,10 @@ func (s *server) search(ctx context.Context, args arguments) (result, error) {
 		return result{}, err
 	}
 	defer imap.close()
-	uids, err := imap.search(time.Now().UTC().AddDate(0, 0, -days), query, limit)
+	rows, capped, err := imap.find(time.Now().UTC().AddDate(0, 0, -days), query, limit)
 	if err != nil {
 		return result{}, err
 	}
-	rows, err := imap.fetchBody(uids, headerPeek)
-	if err != nil {
-		return result{}, err
-	}
-	slices.SortFunc(rows, func(a, b fetched) int { return cmp.Compare(b.uid, a.uid) })
 	var lines, ids []string
 	for _, row := range rows {
 		id := s.makeID(row.uid)
@@ -179,6 +171,9 @@ func (s *server) search(ctx context.Context, args arguments) (result, error) {
 	}
 	if len(lines) == 0 {
 		lines = []string{"(no results)"}
+	}
+	if capped {
+		lines = append(lines, fmt.Sprintf("[searched the newest %d messages only]", maxScan))
 	}
 	return result{fence(lines...), ids, len(ids)}, nil
 }
@@ -199,7 +194,7 @@ func (s *server) getMessage(ctx context.Context, args arguments) (result, error)
 		return result{}, err
 	}
 	defer imap.close()
-	rows, err := imap.fetchBody(uids, fmt.Sprintf("[]<0.%d>", maxFetch))
+	rows, err := imap.fetchBody(uids, wholeMessage)
 	if err != nil {
 		return result{}, err
 	}

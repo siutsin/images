@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -15,11 +16,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
 	maxLine  = 1 << 20
 	maxFetch = 512 << 10
+	maxScan  = 2000
+
+	headerPeek   = "[HEADER.FIELDS (FROM SUBJECT DATE)]<0.16384>"
+	wholeMessage = "[]<0.524288>" // maxFetch bytes.
 )
 
 var (
@@ -265,6 +271,59 @@ func (s *session) fetch(uids []uint64, items, item string) ([]fetched, error) {
 func (s *session) fetchBody(uids []uint64, section string) ([]fetched, error) {
 	rows, err := s.fetch(uids, "RFC822.SIZE BODY.PEEK"+section, "BODY[")
 	return slices.DeleteFunc(rows, func(f fetched) bool { return len(f.literals) != 1 }), err
+}
+
+// find returns the newest matches with at least their summary headers.
+func (s *session) find(since time.Time, query string, limit int) ([]fetched, bool, error) {
+	if strings.ContainsFunc(query, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return s.scan(since, query, limit)
+	}
+	uids, err := s.search(since, query, limit)
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := s.fetchBody(uids, headerPeek)
+	slices.SortFunc(rows, newestFirst)
+	return rows, false, err
+}
+
+// scan finds messages by their decoded text, newest first. Bridge matches the
+// raw bytes of a message, so it cannot find words in encoded mail. The bool
+// reports that older messages were left out.
+func (s *session) scan(since time.Time, query string, limit int) ([]fetched, bool, error) {
+	uids, err := s.search(since, "", maxScan+1)
+	if err != nil {
+		return nil, false, err
+	}
+	capped := len(uids) > maxScan
+	query = squash(query)
+	var found []fetched
+	for batch := range slices.Chunk(uids[:min(maxScan, len(uids))], 10) {
+		rows, err := s.fetchBody(batch, wholeMessage)
+		if err != nil {
+			return nil, false, err
+		}
+		slices.SortFunc(rows, newestFirst)
+		for _, row := range rows {
+			raw := row.literals[0]
+			from, subject, _ := summary(raw)
+			if !strings.Contains(squash(from+"\n"+subject+"\n"+plainBody(raw)), query) {
+				continue
+			}
+			if found = append(found, row); len(found) == limit {
+				return found, false, nil
+			}
+		}
+	}
+	return found, capped, nil
+}
+
+func newestFirst(a, b fetched) int { return cmp.Compare(b.uid, a.uid) }
+
+// squash drops case and white space. Chinese and Japanese mail can break a
+// line in the middle of a word.
+func squash(text string) string {
+	return strings.ToLower(strings.Join(strings.Fields(text), ""))
 }
 
 func number(re *regexp.Regexp, text string) uint64 {

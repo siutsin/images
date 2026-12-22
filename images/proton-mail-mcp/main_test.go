@@ -29,6 +29,10 @@ const (
 		"Content-Type: text/plain\r\n\r\nhello <b>world</b>\r\n--x\r\n" +
 		"Content-Type: application/pdf; name=\"a.pdf\"\r\n" +
 		"Content-Disposition: attachment; filename=\"a.pdf\"\r\n\r\nJVBERi0=\r\n--x--\r\n"
+	// The subject is 請求書. The body is 日本 and 語, with a line break between.
+	rawJapanese = "From: j@example.com\r\nSubject: =?utf-8?b?6KuL5rGC5pu4?=\r\n" +
+		"Content-Type: text/plain; charset=iso-2022-jp\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+		"GyRCRnxLXBsoQg0KGyRCOGwbKEI=\r\n"
 	structure = `(("text" "plain" NIL NIL NIL "7BIT" 20 2 NIL NIL NIL NIL)` +
 		`("application" "pdf" ("name" "a.pdf") NIL NIL "BASE64" 8 NIL ("attachment" ("filename" "a.pdf")) NIL NIL)` +
 		` "mixed" ("boundary" "x") NIL NIL NIL)`
@@ -39,6 +43,7 @@ type fakeBridge struct {
 	cert      tls.Certificate
 	addr      string
 	structure string
+	uids      string
 
 	mu       sync.Mutex
 	commands []string
@@ -73,7 +78,7 @@ func startBridge(t *testing.T) *fakeBridge {
 	ln := listen(t)
 	b := &fakeBridge{
 		cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key},
-		addr: ln.Addr().String(), structure: structure,
+		addr: ln.Addr().String(), structure: structure, uids: "7 8",
 	}
 	go func() {
 		for {
@@ -121,7 +126,7 @@ func (b *fakeBridge) serve(conn net.Conn) {
 func (b *fakeBridge) reply(command string) string {
 	switch {
 	case strings.HasPrefix(command, "UID SEARCH"):
-		return "* OK Still working...\r\n* SEARCH 7 8\r\n"
+		return "* OK Still working...\r\n* SEARCH " + b.uids + "\r\n"
 	case strings.Contains(command, "HEADER.FIELDS"):
 		const item = "BODY[HEADER.FIELDS (FROM SUBJECT DATE)]<0>"
 		return literal(7, item, rawHeader+"\r\n") + "* 3 FETCH (FLAGS (\\Seen) UID 7)\r\n" +
@@ -129,7 +134,7 @@ func (b *fakeBridge) reply(command string) string {
 	case strings.Contains(command, "BODYSTRUCTURE"):
 		return "* 1 FETCH (BODYSTRUCTURE " + b.structure + " UID 7)\r\n"
 	case strings.Contains(command, "BODY.PEEK[]"):
-		return literal(7, "BODY[]<0>", rawMail)
+		return literal(7, "BODY[]<0>", rawMail) + literal(8, "BODY[]<0>", rawJapanese)
 	}
 	return ""
 }
@@ -192,6 +197,33 @@ func TestToolsAreReadOnly(t *testing.T) {
 			t.Errorf("audit log holds %q", leak)
 		}
 	}
+}
+
+func TestSearchDecodesMail(t *testing.T) {
+	s, b, _ := newTestServer(t)
+	for name, tc := range map[string]struct {
+		query string
+		want  int
+	}{
+		"subject":              {"請求", 1},
+		"body over line break": {"日本語", 1},
+		"absent":               {"你好", 0},
+	} {
+		text, isErr := call(t, s, "search", arguments{"query": tc.query})
+		if isErr || strings.Count(text, s.makeID(8)+" |  | j@example.com | 請求書 | ") != tc.want || strings.Contains(text, s.makeID(7)) {
+			t.Errorf("%s: got %s", name, text)
+		}
+	}
+	if strings.Contains(strings.Join(b.sent(), "\n"), "TEXT") {
+		t.Error("sent the query to Bridge")
+	}
+	var uids strings.Builder
+	for uid := range maxScan + 1 {
+		fmt.Fprintf(&uids, "%d ", uid+1)
+	}
+	b.uids = uids.String()
+	text, _ := call(t, s, "search", arguments{"query": "日本語"})
+	mustContain(t, text, s.makeID(8), "[searched the newest 2000 messages only]")
 }
 
 func TestInvalidRequests(t *testing.T) {
