@@ -236,6 +236,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Clone the code
@@ -290,6 +292,48 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Build image for scanning
+        env:
+          BUILD_CONTEXT: ${{ matrix.context }}
+          BUILD_DOCKERFILE: ${{ matrix.dockerfile }}
+          BUILD_UPSTREAM_REF: ${{ matrix.tag }}
+          BUILD_UPSTREAM_SHA: ${{ matrix.sha }}
+          IMAGE_NAME: ${{ matrix.name }}
+        run: |
+          # Scan the amd64 build before anything is pushed. The push
+          # build below reuses these layers from the local cache.
+          docker buildx build \
+            --platform linux/amd64 \
+            --build-arg "UPSTREAM_REF=$BUILD_UPSTREAM_REF" \
+            --build-arg "UPSTREAM_SHA=$BUILD_UPSTREAM_SHA" \
+            --file "$BUILD_DOCKERFILE" \
+            --tag "scan-$IMAGE_NAME:latest" \
+            --load \
+            "$BUILD_CONTEXT"
+
+      # Report only for now: current images carry fixable high findings
+      # in upstream Go modules, so failing on high would block every
+      # publish until those move. Fixable critical findings do fail.
+      - name: Scan image for high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: scan-${{ matrix.name }}:latest
+          version: v0.77.0
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '0'
+
+      - name: Fail on fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: scan-${{ matrix.name }}:latest
+          version: v0.77.0
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
       - name: Login to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -313,12 +357,32 @@ jobs:
             TAG_ARGS+=(--tag "$T")
           done
 
-          # Build multi-platform image and push to GHCR
+          # Build multi-platform image and push to GHCR, with buildx
+          # provenance and SBOM attestations attached to the index.
           docker buildx build \
             --platform "$BUILD_PLATFORMS" \
             --build-arg "UPSTREAM_REF=$BUILD_UPSTREAM_REF" \
             --build-arg "UPSTREAM_SHA=$BUILD_UPSTREAM_SHA" \
             --file "$BUILD_DOCKERFILE" \
             "${TAG_ARGS[@]}" \
+            --provenance=mode=max \
+            --sbom=true \
+            --metadata-file /tmp/build-metadata.json \
             --push \
             "$BUILD_CONTEXT"
+
+      - name: Get pushed digest
+        id: digest
+        env:
+          IMAGE_NAME: ${{ matrix.name }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo "image=$REGISTRY/$REPO/$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+          echo "digest=$(jq -r '."containerimage.digest"' /tmp/build-metadata.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.digest.outputs.image }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: true
