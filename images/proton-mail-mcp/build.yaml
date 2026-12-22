@@ -1,5 +1,5 @@
 upstream: https://github.com/siutsin/images.git
 strategy: latest-tag
-version: 0.2.0
+version: 0.2.1
 context: images/proton-mail-mcp
 dockerfile: images/proton-mail-mcp/Dockerfile

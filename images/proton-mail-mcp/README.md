@@ -7,7 +7,11 @@ plain text out inside an untrusted-data fence, capped results and
 body size, no attachment download, no send path in code.
 
 Env: `PROTON_ADDRESS`, `BRIDGE_PASSWORD`, `BRIDGE_TLS_FINGERPRINT`
-(SHA-256 of the Bridge IMAP certificate), optional `PORT`.
+(SHA-256 of the Bridge IMAP certificate), optional `PORT` and
+`BIND_ADDR`. The server has no auth of its own and binds loopback
+(`127.0.0.1`) by default. Set `BIND_ADDR=0.0.0.0` only behind a
+gated route, such as an authenticated gateway. Never expose the
+port directly. Anyone who can reach it can read mail.
 IMAP is fixed to Bridge on `127.0.0.1:1143`.
 `/healthz` always returns 200 with cached IMAP state in its body,
 refreshed in the background once a minute. `/readyz`
