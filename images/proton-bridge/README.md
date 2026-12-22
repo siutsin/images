@@ -2,7 +2,8 @@
 
 Headless [Proton Mail Bridge](https://github.com/ProtonMail/proton-bridge)
 built from pinned upstream source with `make build-nogui`. No GUI, no
-self-update. amd64 only.
+self-update. Proton only releases Linux packages for amd64, so the arm64
+image is our own build.
 
 State lives under `HOME` (`/data`): Bridge config, cache, the `pass`
 store and the GPG home. Mount a persistent volume there. The entrypoint
