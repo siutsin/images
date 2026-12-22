@@ -140,3 +140,8 @@ version = "1.38.0"
 backend = "pipx:yamllint"
 specifiers = ["1.38.0"]
 uv = { path = ".mise/locks/pipx-yamllint/1.38.0", digest = "sha256:7b595b106b9d111e87b5e38f11d8c122733a5afec48a410c1799bcf6b4daf0e1" }
+
+[[tools.uv]]
+version = "0.12.23"
+backend = "asdf:uv"
+specifiers = ["0.12.23"]
