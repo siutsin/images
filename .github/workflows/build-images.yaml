@@ -188,12 +188,12 @@ jobs:
             if [ "$EVENT_NAME" != "push" ] && [ "$FORCE" != "true" ]; then
               # URL-encode the package name because it contains a slash
               # e.g. images/go-jsonnet -> images%2Fgo-jsonnet
-              local package
+              local package published
               package=$(printf '%s' "$REPO_NAME/$name" | jq -sRr @uri)
-              if gh api --paginate \
+              published=$(gh api --paginate \
                 "/users/$REPO_OWNER/packages/container/$package/versions?per_page=100" \
-                --jq ".[].metadata.container.tags[]" 2>/dev/null \
-                | grep -qx "$tag"; then
+                --jq ".[].metadata.container.tags[]" 2>/dev/null) || published=""
+              if grep -qxF "$tag" <<<"$published"; then
                 echo "Skipping $name: $tag already in registry" >&2
                 return 0
               fi
@@ -264,6 +264,7 @@ jobs:
           UPSTREAM_TAG: ${{ matrix.tag }}
           UPSTREAM_SHA: ${{ matrix.sha }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           REPO: ${{ github.repository }}
         run: |
           # Build comma-separated tag list for the image:
@@ -271,14 +272,15 @@ jobs:
           #   $upstreamTag                    (moving, tracks the version;
           #                                    rebuilds move it on purpose
           #                                    so digest pins can update)
-          #   $upstreamTag-$runId-$sourceSha  (unique per build, so no
-          #                                    rebuild overwrites silently)
+          #   $upstreamTag-$runId-$runAttempt-$sourceSha (unique per
+          #                                    build, so no rebuild
+          #                                    overwrites silently)
           IMAGE="$REGISTRY/$REPO/$IMAGE_NAME"
           TAGS="$IMAGE:latest,$IMAGE:$UPSTREAM_TAG"
           if [ -n "$UPSTREAM_SHA" ]; then
-            TAGS="$TAGS,$IMAGE:$UPSTREAM_TAG-$RUN_ID-${UPSTREAM_SHA:0:7}"
+            TAGS="$TAGS,$IMAGE:$UPSTREAM_TAG-$RUN_ID-$RUN_ATTEMPT-${UPSTREAM_SHA:0:7}"
           else
-            TAGS="$TAGS,$IMAGE:$UPSTREAM_TAG-$RUN_ID"
+            TAGS="$TAGS,$IMAGE:$UPSTREAM_TAG-$RUN_ID-$RUN_ATTEMPT"
           fi
           echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
 

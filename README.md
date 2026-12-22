@@ -15,7 +15,7 @@ Containerised tools and utilities, published to GitHub Container Registry.
 
 Pin images by digest. The `latest` tag and each version tag move when an
 image is rebuilt, for example for base image or package fixes. Every
-build also gets a unique `<version>-<run id>-<source sha>` tag, and the
+build also gets a unique `<version>-<run id>-<run attempt>-<source sha>` tag, and the
 source commit is in the `org.opencontainers.image.revision` label.
 
 Find the current digest for a version, then pull by digest:
