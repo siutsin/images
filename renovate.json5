@@ -22,7 +22,9 @@
       "automerge": false
     },
     {
+      "description": "Base image bumps publish on merge. They merge after review, not by automerge.",
       "matchManagers": ["dockerfile", "helm-values"],
+      "automerge": false,
       "minimumReleaseAge": "1 day",
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
