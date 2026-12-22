@@ -3,6 +3,7 @@ FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f366835
 # Matches the version pin in build.yaml, so a manual build produces the
 # same source the workflow builds.
 ARG UPSTREAM_REF=2a30fdce45cd8abe4cf8d705b656824fd9dd3a0f
+ARG UPSTREAM_SHA=
 
 # Keep git unpinned because the base image is digest-pinned, while Alpine
 # package revisions can rotate between scheduled rebuilds.
@@ -12,7 +13,7 @@ RUN apk add --no-cache git
 WORKDIR /build
 
 RUN git clone https://github.com/squat/generic-device-plugin.git . \
-    && git checkout "$UPSTREAM_REF"
+    && git checkout "${UPSTREAM_SHA:-$UPSTREAM_REF}"
 
 # Upstream's lockfile pins google.golang.org/grpc v1.53.0,
 # golang.org/x/net v0.7.0 and golang.org/x/text v0.7.0, which carry
@@ -32,8 +33,10 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
 
 FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
 
+ARG UPSTREAM_SHA=
 LABEL org.opencontainers.image.source="https://github.com/squat/generic-device-plugin" \
-      org.opencontainers.image.description="Generic device plugin for Kubernetes"
+      org.opencontainers.image.description="Generic device plugin for Kubernetes" \
+      org.opencontainers.image.revision="$UPSTREAM_SHA"
 
 COPY --from=builder /out/generic-device-plugin /generic-device-plugin
 

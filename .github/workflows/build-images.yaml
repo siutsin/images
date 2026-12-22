@@ -2,8 +2,17 @@ name: Build and Publish Docker Images
 
 on:
   schedule:
+    # Weekly: publish new upstream tags only.
     - cron: '0 0 * * 1'
+    # Monthly: forced rebuild, so package fixes publish even when the
+    # upstream tag has not moved.
+    - cron: '0 0 1 * *'
   workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even if the tag already exists
+        type: boolean
+        default: false
   push:
     branches:
       - master
@@ -55,7 +64,7 @@ jobs:
             | grep '^images/[^/]*/' \
             | sed 's|images/\([^/]*\)/.*|\1|' \
             | sort -u \
-            | tr '\n' ' ')
+            | tr '\n' ' ' || true)
           echo "names=$NAMES" >> "$GITHUB_OUTPUT"
 
       - name: Find all images
@@ -76,70 +85,141 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_OWNER: ${{ github.repository_owner }}
           REPO_NAME: ${{ github.event.repository.name }}
+          REPO_FULL: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
+          FORCE: ${{ github.event.schedule == '0 0 1 * *' || inputs.force }}
           NAMES: ${{ steps.changed.outputs.names || steps.all.outputs.names }}
         run: |
-          # For each image, read its build.yaml, resolve the upstream version,
-          # and add it to the build matrix unless it already exists in GHCR.
-          MATRIX="[]"
-          read -ra NAME_LIST <<< "$NAMES"
-          for NAME in "${NAME_LIST[@]}"; do
-            CONFIG="images/$NAME/build.yaml"
-            UPSTREAM=$(yq '.upstream' "$CONFIG")
-            STRATEGY=$(yq '.strategy' "$CONFIG")
-            CONTEXT=$(yq '.context' "$CONFIG")
-            DOCKERFILE=$(yq '.dockerfile' "$CONFIG")
-            VERSION=$(yq '.version // ""' "$CONFIG")
-            PLATFORMS=$(yq '.platforms // "linux/amd64,linux/arm64"' "$CONFIG")
-            TAG=""
+          # Print "<commit sha> <commit epoch>" for a tag or SHA in a git
+          # upstream, fetching only that one commit. The dereferenced SHA
+          # is what gets cloned at build time, so a tag moved after this
+          # step cannot change the source.
+          resolve_ref() {
+            local tmp sha epoch
+            tmp=$(mktemp -d)
+            git init -q "$tmp"
+            git -C "$tmp" remote add origin "$1"
+            if ! git -C "$tmp" fetch -q --depth 1 origin "$2"; then
+              rm -rf "$tmp"
+              return 1
+            fi
+            sha=$(git -C "$tmp" rev-parse 'FETCH_HEAD^{commit}')
+            epoch=$(git -C "$tmp" log -1 --format=%ct "$sha")
+            rm -rf "$tmp"
+            echo "$sha $epoch"
+          }
 
-            if [ -n "$VERSION" ]; then
-              # An image may pin an exact upstream version in build.yaml
-              # when following the newest tag would be wrong.
-              TAG="$VERSION"
-            elif [ "$STRATEGY" = "latest-tag" ]; then
-              # Resolve the latest non-prerelease semver tag from upstream.
-              TAG=$(git ls-remote --tags --sort=-v:refname "$UPSTREAM" \
-                | grep -v '\^{}' \
-                | grep -Ev 'refs/tags/[^[:space:]]*-' \
-                | head -1 \
-                | sed 's|.*refs/tags/||')
-            elif [ "$STRATEGY" = "npm-latest" ]; then
-              # Resolve the latest published version from the npm registry.
-              TAG=$(npm view "$UPSTREAM" version)
+          # Print one matrix entry as JSON, or nothing to skip the image.
+          # Runs in a subshell, so one bad image cannot fail the rest.
+          # Logs go to stderr; stdout is the entry only.
+          process_image() {
+            local name="$1" config="images/$1/build.yaml"
+            local upstream strategy context dockerfile version platforms
+            local tag="" sha="" resolved epoch candidate
+            if [ ! -f "$config" ]; then
+              echo "Skipping $name: no build.yaml" >&2
+              return 0
+            fi
+            upstream=$(yq '.upstream' "$config") || return 1
+            strategy=$(yq '.strategy' "$config") || return 1
+            context=$(yq '.context' "$config") || return 1
+            dockerfile=$(yq '.dockerfile' "$config") || return 1
+            version=$(yq '.version // ""' "$config") || return 1
+            platforms=$(yq '.platforms // "linux/amd64,linux/arm64"' "$config") || return 1
+
+            if [ -n "$version" ]; then
+              # A pinned version is chosen by a human or Renovate, so no
+              # cooldown. Still resolve it to a commit SHA to clone.
+              tag="$version"
+              if [[ "$tag" =~ ^[0-9a-f]{40}$ ]]; then
+                sha="$tag"
+              elif [ "$upstream" = "https://github.com/$REPO_FULL.git" ]; then
+                # Own version: the source is this repo at this commit.
+                sha="$GITHUB_SHA"
+              else
+                resolved=$(resolve_ref "$upstream" "$tag") || return 1
+                sha="${resolved%% *}"
+              fi
+            elif [ "$strategy" = "latest-tag" ]; then
+              # Newest non-prerelease tag at least 3 days old. A younger
+              # tag waits for a later run; the previous tag is already
+              # published, so the image is skipped below.
+              local cutoff=$(( $(date +%s) - 3 * 86400 ))
+              local candidates
+              candidates=$(git ls-remote --tags --sort=-v:refname "$upstream" \
+                | sed 's|.*refs/tags/||; s|\^{}$||' \
+                | grep -Ev '-' \
+                | awk '!seen[$0]++') || return 1
+              local checked=0
+              for candidate in $candidates; do
+                # Only check the 10 newest tags.
+                checked=$((checked + 1))
+                [ "$checked" -le 10 ] || break
+                [[ "$candidate" =~ ^v?[0-9]+(\.[0-9]+)*$ ]] || continue
+                resolved=$(resolve_ref "$upstream" "$candidate") || continue
+                sha="${resolved%% *}"
+                epoch="${resolved##* }"
+                if [ "$epoch" -le "$cutoff" ]; then
+                  tag="$candidate"
+                  break
+                fi
+                echo "Skipping $name $candidate: younger than 3 days" >&2
+                sha=""
+              done
+              if [ -z "$tag" ]; then
+                echo "Skipping $name: no tag older than 3 days" >&2
+                return 0
+              fi
+            elif [ "$strategy" = "npm-latest" ]; then
+              tag=$(npm view "$upstream" version) || return 1
             else
-              echo "::error file=$CONFIG::Unsupported strategy: $STRATEGY"
-              exit 1
+              echo "Unsupported strategy for $name: $strategy" >&2
+              return 1
             fi
 
-            if ! [[ "$TAG" =~ ^(v?[0-9]+(\.[0-9]+)*|[0-9a-f]{40})$ ]]; then
-              echo "::error file=$CONFIG::Invalid upstream tag: $TAG"
-              exit 1
+            if ! [[ "$tag" =~ ^(v?[0-9]+(\.[0-9]+)*|[0-9a-f]{40})$ ]]; then
+              echo "Invalid upstream tag for $name: $tag" >&2
+              return 1
             fi
 
-            # On schedule/dispatch, skip if this tag is already in GHCR.
-            # Push events always build to pick up base image updates.
-            if [ "$EVENT_NAME" != "push" ] && [ -n "$TAG" ]; then
+            # Skip if this tag is already in GHCR, except on push (base
+            # image updates) and forced rebuilds (monthly schedule or
+            # dispatch input), which rebuild the same tag on purpose.
+            if [ "$EVENT_NAME" != "push" ] && [ "$FORCE" != "true" ]; then
               # URL-encode the package name because it contains a slash
               # e.g. images/go-jsonnet -> images%2Fgo-jsonnet
-              PACKAGE=$(printf '%s' "$REPO_NAME/$NAME" | jq -sRr @uri)
-              if gh api "/users/$REPO_OWNER/packages/container/$PACKAGE/versions" \
-                --jq ".[].metadata.container.tags[]" 2>/dev/null \
-                | grep -qx "$TAG"; then
-                echo "Skipping $NAME: $TAG already in registry"
-                continue
+              local package published
+              package=$(printf '%s' "$REPO_NAME/$name" | jq -sRr @uri)
+              published=$(gh api --paginate \
+                "/users/$REPO_OWNER/packages/container/$package/versions?per_page=100" \
+                --jq ".[].metadata.container.tags[]" 2>/dev/null) || published=""
+              if grep -qxF "$tag" <<<"$published"; then
+                echo "Skipping $name: $tag already in registry" >&2
+                return 0
               fi
             fi
 
-            # Append this image to the matrix JSON array
-            MATRIX=$(echo "$MATRIX" | jq -c \
-              --arg name "$NAME" \
-              --arg upstream "$UPSTREAM" \
-              --arg tag "$TAG" \
-              --arg context "$CONTEXT" \
-              --arg dockerfile "$DOCKERFILE" \
-              --arg platforms "$PLATFORMS" \
-              '. += [{name:$name,upstream:$upstream,tag:$tag,context:$context,dockerfile:$dockerfile,platforms:$platforms}]')
+            jq -cn \
+              --arg name "$name" \
+              --arg upstream "$upstream" \
+              --arg tag "$tag" \
+              --arg sha "$sha" \
+              --arg context "$context" \
+              --arg dockerfile "$dockerfile" \
+              --arg platforms "$platforms" \
+              '{name:$name,upstream:$upstream,tag:$tag,sha:$sha,context:$context,dockerfile:$dockerfile,platforms:$platforms}'
+          }
+
+          MATRIX="[]"
+          read -ra NAME_LIST <<< "$NAMES"
+          for NAME in "${NAME_LIST[@]}"; do
+            if ENTRY=$(process_image "$NAME"); then
+              if [ -n "$ENTRY" ]; then
+                MATRIX=$(echo "$MATRIX" | jq -c --argjson entry "$ENTRY" '. += [$entry]')
+              fi
+            else
+              echo "::warning::Skipping $NAME: discover failed for this image"
+            fi
           done
           echo "matrix={\"include\":$MATRIX}" >> "$GITHUB_OUTPUT"
 
@@ -156,6 +236,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Clone the code
@@ -168,29 +250,39 @@ jobs:
         env:
           UPSTREAM_REPO: ${{ matrix.upstream }}
           UPSTREAM_TAG: ${{ matrix.tag }}
+          UPSTREAM_SHA: ${{ matrix.sha }}
         run: |
-          git clone --depth 1 --branch "$UPSTREAM_TAG" \
-            "$UPSTREAM_REPO" upstream
+          # Clone the resolved commit, not the movable tag.
+          REF="${UPSTREAM_SHA:-$UPSTREAM_TAG}"
+          git init -q upstream
+          git -C upstream remote add origin "$UPSTREAM_REPO"
+          git -C upstream fetch -q --depth 1 origin "$REF"
+          git -C upstream checkout -q FETCH_HEAD
 
       - name: Generate tags
         id: tags
         env:
           IMAGE_NAME: ${{ matrix.name }}
           UPSTREAM_TAG: ${{ matrix.tag }}
+          UPSTREAM_SHA: ${{ matrix.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           REPO: ${{ github.repository }}
         run: |
           # Build comma-separated tag list for the image:
-          #   latest                     (always)
-          #   $upstreamTag               (moving tag, tracks upstream version)
-          #   $upstreamTag-$timestamp    (immutable, unique per build)
+          #   latest                          (moving)
+          #   $upstreamTag                    (moving, tracks the version;
+          #                                    rebuilds move it on purpose
+          #                                    so digest pins can update)
+          #   $upstreamTag-$runId-$runAttempt-$sourceSha (unique per
+          #                                    build, so no rebuild
+          #                                    overwrites silently)
           IMAGE="$REGISTRY/$REPO/$IMAGE_NAME"
-          TIMESTAMP=$(date +"%Y%m%d%H%M")
-          TAGS="$IMAGE:latest"
-          if [ -n "$UPSTREAM_TAG" ]; then
-            TAGS="$TAGS,$IMAGE:$UPSTREAM_TAG"
-            TAGS="$TAGS,$IMAGE:$UPSTREAM_TAG-$TIMESTAMP"
+          TAGS="$IMAGE:latest,$IMAGE:$UPSTREAM_TAG"
+          if [ -n "$UPSTREAM_SHA" ]; then
+            TAGS="$TAGS,$IMAGE:$UPSTREAM_TAG-$RUN_ID-$RUN_ATTEMPT-${UPSTREAM_SHA:0:7}"
           else
-            TAGS="$TAGS,$IMAGE:$TIMESTAMP"
+            TAGS="$TAGS,$IMAGE:$UPSTREAM_TAG-$RUN_ID-$RUN_ATTEMPT"
           fi
           echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
 
@@ -199,6 +291,48 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image for scanning
+        env:
+          BUILD_CONTEXT: ${{ matrix.context }}
+          BUILD_DOCKERFILE: ${{ matrix.dockerfile }}
+          BUILD_UPSTREAM_REF: ${{ matrix.tag }}
+          BUILD_UPSTREAM_SHA: ${{ matrix.sha }}
+          IMAGE_NAME: ${{ matrix.name }}
+        run: |
+          # Scan the amd64 build before anything is pushed. The push
+          # build below reuses these layers from the local cache.
+          docker buildx build \
+            --platform linux/amd64 \
+            --build-arg "UPSTREAM_REF=$BUILD_UPSTREAM_REF" \
+            --build-arg "UPSTREAM_SHA=$BUILD_UPSTREAM_SHA" \
+            --file "$BUILD_DOCKERFILE" \
+            --tag "scan-$IMAGE_NAME:latest" \
+            --load \
+            "$BUILD_CONTEXT"
+
+      # Report only for now: current images carry fixable high findings
+      # in upstream Go modules, so failing on high would block every
+      # publish until those move. Fixable critical findings do fail.
+      - name: Scan image for high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: scan-${{ matrix.name }}:latest
+          version: v0.77.0
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '0'
+
+      - name: Fail on fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: scan-${{ matrix.name }}:latest
+          version: v0.77.0
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -212,6 +346,7 @@ jobs:
           BUILD_CONTEXT: ${{ matrix.context }}
           BUILD_DOCKERFILE: ${{ matrix.dockerfile }}
           BUILD_UPSTREAM_REF: ${{ matrix.tag }}
+          BUILD_UPSTREAM_SHA: ${{ matrix.sha }}
           BUILD_TAGS: ${{ steps.tags.outputs.tags }}
           BUILD_PLATFORMS: ${{ matrix.platforms }}
         run: |
@@ -222,11 +357,32 @@ jobs:
             TAG_ARGS+=(--tag "$T")
           done
 
-          # Build multi-platform image and push to GHCR
+          # Build multi-platform image and push to GHCR, with buildx
+          # provenance and SBOM attestations attached to the index.
           docker buildx build \
             --platform "$BUILD_PLATFORMS" \
             --build-arg "UPSTREAM_REF=$BUILD_UPSTREAM_REF" \
+            --build-arg "UPSTREAM_SHA=$BUILD_UPSTREAM_SHA" \
             --file "$BUILD_DOCKERFILE" \
             "${TAG_ARGS[@]}" \
+            --provenance=mode=max \
+            --sbom=true \
+            --metadata-file /tmp/build-metadata.json \
             --push \
             "$BUILD_CONTEXT"
+
+      - name: Get pushed digest
+        id: digest
+        env:
+          IMAGE_NAME: ${{ matrix.name }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo "image=$REGISTRY/$REPO/$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+          echo "digest=$(jq -r '."containerimage.digest"' /tmp/build-metadata.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.digest.outputs.image }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: true
