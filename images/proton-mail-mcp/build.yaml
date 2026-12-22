@@ -3,4 +3,3 @@ strategy: latest-tag
 version: 0.2.0
 context: images/proton-mail-mcp
 dockerfile: images/proton-mail-mcp/Dockerfile
-platforms: linux/amd64
