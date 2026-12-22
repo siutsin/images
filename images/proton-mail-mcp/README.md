@@ -10,8 +10,13 @@ Env: `PROTON_ADDRESS`, `BRIDGE_PASSWORD`, `BRIDGE_TLS_FINGERPRINT`
 (SHA-256 of the Bridge IMAP certificate), optional `PORT`.
 IMAP is fixed to Bridge on `127.0.0.1:1143`.
 `/healthz` always returns 200 with cached IMAP state in its body,
-refreshed in the background at most once a minute. `/readyz`
+refreshed in the background once a minute. `/readyz`
 returns 503 until IMAP login works. Bridge IMAP is STARTTLS on
 1143, certificate pinned by fingerprint before login.
 
-Tests: `python3 -m unittest` in this directory.
+Written in Go on a distroless base. The only module is
+`golang.org/x/text`, which decodes Chinese, Japanese and other legacy
+charsets. An unknown charset shows an `[unsupported charset x]` note
+in the body.
+
+Checks: `make lint-go test-go` in the repository root.
