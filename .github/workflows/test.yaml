@@ -12,6 +12,8 @@ on:
       - 'images/**'
       - 'Makefile'
       - 'mise.toml'
+      - 'mise.lock'
+      - '.mise/locks/**'
   pull_request:
     branches:
       - master
@@ -23,6 +25,8 @@ on:
       - 'images/**'
       - 'Makefile'
       - 'mise.toml'
+      - 'mise.lock'
+      - '.mise/locks/**'
 
 permissions: {}
 
