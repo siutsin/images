@@ -1,0 +1,60 @@
+version: "2"
+
+run:
+  allow-parallel-runners: true
+  relative-path-mode: gomod
+
+linters:
+  enable:
+    - bodyclose # Detect leaked HTTP response bodies.
+    - durationcheck # Flag invalid duration arithmetic.
+    - errorlint # Enforce modern wrapped-error handling.
+    - gocognit # Keep functions simple enough to follow.
+    - gosec # Catch common security issues.
+    - misspell # Catch common spelling mistakes using UK English.
+    - modernize # Suggest modern stdlib constructs.
+    - nilerr # Catch returning nil with a non-nil error.
+    - nilnesserr # Catch returning a different error that is nil.
+    - nilnil # Catch returning a nil value with a nil error.
+    - noctx # Require context-aware APIs in non-test code paths.
+    - nolintlint # Keep nolint directives specific and justified.
+    - revive # Provide configurable, actively maintained style and correctness checks.
+    - unconvert # Remove unnecessary type conversions.
+    - unparam # Find parameters that are never used by callees.
+  settings:
+    errcheck:
+      check-blank: true
+      check-type-assertions: true
+    gocognit:
+      min-complexity: 15
+    govet:
+      enable:
+        - nilness
+        - shadow
+    misspell:
+      locale: UK
+      ignore-rules: # MCP method names.
+        - initialize
+        - initialized
+    nolintlint:
+      allow-unused: false
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: comment-spacings
+        - name: indent-error-flow
+        - name: unexported-return
+          disabled: true
+        - name: use-any
+  exclusions:
+    generated: lax
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/siutsin/images
