@@ -24,7 +24,7 @@ RUN git clone https://github.com/squat/generic-device-plugin.git . \
 # findings. No source changes and no other direct dependency changes;
 # the bumps pull their transitive requirements up with them and raise
 # the go directive to 1.26.0.
-RUN go get google.golang.org/grpc@v1.86.0 golang.org/x/net@v0.60.0 golang.org/x/text@v0.42.0 \
+RUN go get google.golang.org/grpc@v1.86.0 golang.org/x/net@v0.60.0 golang.org/x/text@v0.45.0 \
     && go mod tidy
 
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
