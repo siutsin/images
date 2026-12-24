@@ -144,12 +144,13 @@ func checkMove(from, to string) error {
 }
 
 func (s *server) move(ctx context.Context, args arguments) (result, error) {
-	from, to := s.folderOf(args.list("ids")), canonical(args.text("folder"))
+	first, _, err := s.parseIDs(args.list("ids"))
+	from, to := first.folder, canonical(args.text("folder"))
 	res := result{ids: args.list("ids"), folder: from, dest: to}
-	if from == "" {
-		return res, errInvalid
+	if err != nil {
+		return res, err
 	}
-	if err := checkMove(from, to); err != nil {
+	if err = checkMove(from, to); err != nil {
 		return res, err
 	}
 	imap, uids, err := s.openWrite(ctx, args)
@@ -197,8 +198,12 @@ func (s *session) checkTrash(from string, uids []uint64) error {
 }
 
 func (s *server) label(ctx context.Context, args arguments) (result, error) {
-	from, label := s.folderOf(args.list("ids")), args.text("label")
+	first, _, err := s.parseIDs(args.list("ids"))
+	from, label := first.folder, args.text("label")
 	res := result{ids: args.list("ids"), folder: from, dest: label}
+	if err != nil {
+		return res, err
+	}
 	remove, _, err := args.flag("remove")
 	if err != nil {
 		return res, err

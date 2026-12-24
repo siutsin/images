@@ -363,11 +363,13 @@ type callParams struct {
 func parseParams(raw json.RawMessage) (callParams, error) {
 	var params callParams
 	counter := json.NewDecoder(bytes.NewReader(raw))
+	counter.UseNumber()
 	for n := 0; ; n++ {
-		if _, err := counter.Token(); err != nil {
-			break // The end, or bad JSON that Decode reports.
+		_, err := counter.Token()
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		if n == maxTokens {
+		if err != nil || n == maxTokens {
 			return params, errInvalid
 		}
 	}

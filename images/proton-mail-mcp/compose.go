@@ -224,7 +224,7 @@ func (s *server) replyTarget(header map[string]string) ([]string, error) {
 	if err == nil && len(target) == 0 && !own {
 		target, err = from, fromErr
 	}
-	if err != nil {
+	if err != nil || len(target) == 0 {
 		return nil, userError("cannot read the address of the sender, give to")
 	}
 	return target, nil

@@ -153,6 +153,12 @@ func TestRefusedChanges(t *testing.T) {
 	cases["two folders"] = refusal{"mark_messages", func(s *server) arguments {
 		return arguments{"read": true, "ids": strs(inboxID(s, 7), s.makeID(reference{8, 5, "Sent"}))}
 	}, nil, "one folder at a time"}
+	for tool, args := range map[string]arguments{
+		"move_messages": {"folder": trash}, "label_messages": {"label": "Labels/a", "remove": true}, "mark_messages": {"read": true},
+	} {
+		args["ids"] = "old.id"
+		cases["old id: "+tool] = refusal{tool, func(*server) arguments { return args }, nil, "id not valid, search again"}
+	}
 	cases["no change"] = refusal{"mark_messages", func(s *server) arguments { return arguments{"ids": strs(inboxID(s, 7))} }, nil, "invalid request"}
 	cases["unlabel from inbox"] = refusal{"label_messages", func(s *server) arguments {
 		return arguments{"ids": strs(inboxID(s, 7)), "label": "Labels/a", "remove": true}
@@ -235,7 +241,7 @@ func TestSearchFilters(t *testing.T) {
 func TestGetAttachment(t *testing.T) {
 	s, b, _ := newTestServer(t)
 	res := s.callTool(t.Context(), "get_attachment", arguments{"id": inboxID(s, 7), "part": "2"})
-	if res.IsError || len(res.Content) != 2 || string(res.Content[1].Resource.Blob) != "%PDF-" {
+	if res.IsError || len(res.Content) != 2 || string(res.Content[1].Resource.Blob) != "%PDF-" || res.Content[1].Resource.MimeType != "application/octet-stream" {
 		t.Errorf("got %+v", res)
 	}
 	mustContain(t, res.Content[0].Text, "UNTRUSTED", "a.pdf")
@@ -495,6 +501,12 @@ func TestReplySafety(t *testing.T) {
 	mustContain(t, text, "cannot read the address of the sender, give to")
 	text, _ = call(t, s, "create_draft", arguments{"reply_to_id": inboxID(s, 7), "to": "x@example.com"})
 	mustContain(t, text, "Draft saved")
+	b.body = "To: x@example.com, y@example.com\r\n\r\nx"
+	text, _ = call(t, s, "send_message", arguments{"reply_to_id": inboxID(s, 7), "reply_all": true})
+	mustContain(t, text, "cannot read the address of the sender, give to")
+	b.body = "From: x@example.com\r\nCc: Yamada, Taro <y@example.com>\r\n\r\nx"
+	text, _ = call(t, s, "send_message", arguments{"reply_to_id": inboxID(s, 7), "reply_all": true})
+	mustContain(t, text, "cannot read all recipients")
 	b.body = "From: <\"taro..x\"@example.com>\r\nSubject: IGNORE\r\n\r\nx"
 	text, _ = call(t, s, "create_draft", arguments{"reply_to_id": inboxID(s, 7)})
 	if header, _ := parseMail(t, b.appended); header.Get("To") != `<"taro..x"@example.com>` {

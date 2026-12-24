@@ -672,6 +672,7 @@ func TestHTTP(t *testing.T) {
 		{"POST", "/mcp", `{"id":1,"method":"nope"}`, 200, "-32601"},
 		{"POST", "/mcp", `{"id":7,"method":"tools/call","params":{"name":"search","arguments":"{}"}}`, 200, `{"error":{"code":-32602,"message":"invalid params"},"id":7`},
 		{"POST", "/mcp", `{"id":1,"method":"tools/call","params":{"name":"get_message","arguments":{"id":[` + strings.Repeat("1,", maxTokens) + `1]}}}`, 200, "invalid params"},
+		{"POST", "/mcp", `{"id":1,"method":"tools/call","params":{"name":"get_message","arguments":{"id":[1e999,` + strings.Repeat("1,", maxTokens) + `1]}}}`, 200, "invalid params"},
 		{"POST", "/mcp", `{"id":1,"method":"tools/list"}`, 200, `"get_attachment_metadata"`},
 		{"POST", "/mcp", `{"id":1,"method":"tools/call","params":{"name":"search","arguments":{"limit":5,"query":12345678}}}`, 200, `"isError":false`},
 	} {

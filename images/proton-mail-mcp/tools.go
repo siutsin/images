@@ -375,5 +375,6 @@ func (a attachment) present(data []byte, uri string) (string, *toolContent) {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
 		return text, &toolContent{Type: "image", Data: data, MimeType: kind}
 	}
-	return text, &toolContent{Type: "resource", Resource: &toolResource{uri, a.contentType, data}}
+	// The real type is in the text, because the sender chooses it.
+	return text, &toolContent{Type: "resource", Resource: &toolResource{uri, "application/octet-stream", data}}
 }
