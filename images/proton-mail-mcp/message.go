@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"mime"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -22,6 +24,7 @@ const (
 	maxDepth       = 20
 	maxStructure   = 64 << 10
 	maxAttachments = 50
+	maxHeader      = 4000 // Characters of one address header.
 )
 
 var (
@@ -207,6 +210,42 @@ func plainBody(raw []byte) string {
 	return spacesRE.ReplaceAllString(html.UnescapeString(text), " ")
 }
 
+// parseMedia keeps the type when the parameters are malformed.
+func parseMedia(value string) (string, map[string]string) {
+	media, params, err := mime.ParseMediaType(value)
+	if err != nil {
+		media, _, _ = strings.Cut(strings.ToLower(value), ";")
+		media = strings.TrimSpace(media)
+	}
+	return media, params
+}
+
+// collectFiles returns the attachments of a whole message, decoded.
+func collectFiles(raw []byte, depth int, out []file) []file {
+	if depth > maxDepth || len(out) >= maxAttachments {
+		return out
+	}
+	header, body := splitHeader(raw, depth > 0)
+	mediaType, params := parseMedia(cmp.Or(header["content-type"], "text/plain"))
+	if boundary := param(boundaryRE, header["content-type"]); boundary != "" && strings.HasPrefix(mediaType, "multipart/") {
+		for _, part := range splitParts(body, boundary) {
+			out = collectFiles(part, depth+1, out)
+		}
+		return out
+	}
+	disposition, fields := parseMedia(header["content-disposition"])
+	name := fileName(cmp.Or(fields["filename"], params["name"]))
+	if name == "" && disposition != "attachment" && (mediaType == "text/plain" || mediaType == "text/html") {
+		return out
+	}
+	data := decodeTransfer(body, header)
+	if mediaType == "message/rfc822" {
+		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+		data = bytes.ReplaceAll(data, []byte("\n"), []byte("\r\n"))
+	}
+	return append(out, file{name: cmp.Or(name, "attachment"), contentType: cmp.Or(header["content-type"], mediaType), data: data})
+}
+
 func collectText(raw []byte, depth int, plain, htm *[]string) {
 	if depth > maxDepth {
 		*plain = append(*plain, "[nested parts omitted]")
@@ -269,7 +308,7 @@ func decodeBase64(body []byte) []byte {
 		}
 		return -1
 	}, body)
-	var out []byte
+	out := []byte{}
 	for run := range bytes.SplitSeq(clean, []byte("=")) {
 		if len(run)%4 == 1 {
 			run = run[:len(run)-1]
@@ -353,20 +392,25 @@ func parseStructure(text string) ([]any, error) {
 	return nil, errors.New("structure incomplete")
 }
 
-// attachments appends one line for each part that is not plain body text.
-func attachments(node []any, out []string) []string {
+// attachment is one MIME part that is not plain body text.
+type attachment struct {
+	part, name, contentType string
+	charset, encoding       string
+	size                    uint64
+}
+
+func (a attachment) String() string {
+	return fmt.Sprintf("%s | %s | %d bytes | part %s", cmp.Or(a.name, "(unnamed)"), a.contentType, a.size, a.part)
+}
+
+// attachments appends the attachments of a node. The part is its number for
+// BODY[part].
+func attachments(node []any, part string, out []attachment) []attachment {
 	if len(node) == 0 || len(out) >= maxAttachments {
 		return out
 	}
 	if _, ok := node[0].([]any); ok {
-		for _, child := range node {
-			part, ok := child.([]any)
-			if !ok {
-				break // The subtype ends the list of parts.
-			}
-			out = attachments(part, out)
-		}
-		return out
+		return childAttachments(node, part, out)
 	}
 	if len(node) < 7 {
 		return out
@@ -376,13 +420,40 @@ func attachments(node []any, out []string) []string {
 	if name == "" && !attached && (contentType == "text/plain" || contentType == "text/html") {
 		return out
 	}
-	name = cleanField(name, 1000)
-	name = truncate(name[strings.LastIndex(name, "/")+1:], 200)
 	size, err := strconv.ParseUint(asString(node[6]), 10, 64)
 	if err != nil {
 		size = 0
 	}
-	return append(out, fmt.Sprintf("%s | %s | %d bytes", cmp.Or(name, "(unnamed)"), cleanField(contentType, 100), size))
+	return append(out, attachment{
+		part: cmp.Or(part, "1"), name: fileName(name), contentType: cleanField(contentType, 100),
+		charset: listParam(node[2], "charset"), encoding: asString(node[5]), size: size,
+	})
+}
+
+func childAttachments(node []any, part string, out []attachment) []attachment {
+	end := slices.IndexFunc(node, func(child any) bool { return asList(child) == nil })
+	if end < 0 {
+		return out
+	}
+	// Bridge shows an attached mail that has parts as if it were those parts.
+	if strings.EqualFold(asString(node[end]), "rfc822") {
+		name, _ := extensionName(node, end+1, end+2)
+		return append(out, attachment{part: cmp.Or(part, "1"), name: fileName(name), contentType: "message/rfc822"})
+	}
+	for i, child := range node[:end] {
+		number := strconv.Itoa(i + 1)
+		if part != "" {
+			number = part + "." + number
+		}
+		out = attachments(asList(child), number, out)
+	}
+	return out
+}
+
+// fileName drops the path from a name.
+func fileName(name string) string {
+	name = cleanField(name, 1000)
+	return truncate(name[strings.LastIndexAny(name, `/\`)+1:], 200)
 }
 
 // partName returns the file name of a part, and if it is marked as an
@@ -394,16 +465,21 @@ func partName(node []any, contentType string) (name string, attached bool) {
 	} else if contentType == "message/rfc822" {
 		extension = 10
 	}
-	name = listParam(node[2], "name")
-	if len(node) <= extension+1 {
+	return extensionName(node, 2, extension+1)
+}
+
+func extensionName(node []any, params, disposition int) (name string, attached bool) {
+	if len(node) > params {
+		name = listParam(node[params], "name")
+	}
+	if len(node) <= disposition {
 		return name, false
 	}
-	disposition := asList(node[extension+1])
-	if len(disposition) < 2 {
+	fields := asList(node[disposition])
+	if len(fields) < 2 {
 		return name, false
 	}
-	return cmp.Or(listParam(disposition[1], "filename"), name),
-		strings.EqualFold(asString(disposition[0]), "attachment")
+	return cmp.Or(listParam(fields[1], "filename"), name), strings.EqualFold(asString(fields[0]), "attachment")
 }
 
 func asString(value any) string {

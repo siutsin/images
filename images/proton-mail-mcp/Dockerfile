@@ -18,5 +18,7 @@ LABEL org.opencontainers.image.revision="$UPSTREAM_SHA"
 
 COPY --from=builder /out/proton-mail-mcp /proton-mail-mcp
 USER 1000:1000
+# Attachments pass through memory.
+ENV GOMEMLIMIT=100MiB
 EXPOSE 8080
 ENTRYPOINT ["/proton-mail-mcp"]
