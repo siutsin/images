@@ -36,6 +36,7 @@ const (
 	maxRequest    = 4 << 20
 	maxParallel   = 4 // Requests held in memory.
 	maxTokens     = 2000
+	maxRequestID  = 256 // The reply repeats it.
 	ratePerMin    = 30
 	sendsPerHour  = 20
 	bodyTimeout   = 10 * time.Second
@@ -389,7 +390,7 @@ func (s *server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// The wait for a slot must not use up the time to read the body.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyTimeout)) //nolint:errcheck // The old deadline is safe too.
 	var req rpcRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequest)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequest)).Decode(&req); err != nil || len(req.ID) > maxRequestID {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": nil,
 			"error": map[string]any{"code": -32700, "message": "parse error"}})
 		return

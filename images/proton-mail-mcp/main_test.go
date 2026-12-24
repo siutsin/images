@@ -666,6 +666,7 @@ func TestHTTP(t *testing.T) {
 		{"GET", "/mcp", "", 405, ""},
 		{"POST", "/mcp", "[]", 400, `"id":null`},
 		{"POST", "/mcp", `{"x":"` + strings.Repeat("a", maxRequest) + `"}`, 400, "parse error"},
+		{"POST", "/mcp", `{"method":"ping","id":"` + strings.Repeat("<", maxRequestID) + `"}`, 400, "parse error"},
 		{"POST", "/mcp", `{"method":"notifications/initialized"}`, 202, ""},
 		{"POST", "/mcp", `{"id":1,"method":"initialize","params":{"protocolVersion":"x"}}`, 200, `"name":"proton-mail-mcp"`},
 		{"POST", "/mcp", `{"id":"a","method":"ping"}`, 200, `{"id":"a","jsonrpc":"2.0","result":{}}`},
