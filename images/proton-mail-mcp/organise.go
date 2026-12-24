@@ -163,7 +163,7 @@ func (s *server) move(ctx context.Context, args arguments) (result, error) {
 		}
 	}
 	if !allow(&s.moves, time.Hour, movesPerHour, len(uids)) {
-		return res, errRate
+		return res, errHourly
 	}
 	if _, err := imap.command("UID MOVE " + uidSet(uids) + " " + quote(encodeFolder(to))); err != nil {
 		return res, err

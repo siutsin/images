@@ -57,4 +57,8 @@ is matched here instead, against the decoded text of the newest 2000
 messages in the date window. It reads the first 512 KiB of each one. The
 `from`, `to` and `subject` terms are matched here too.
 
+An ASCII query goes to Bridge. It misses text that a line break splits in
+the source, which is more likely for phrases and long numbers in Chinese
+or Japanese mail.
+
 Checks: `make lint-go test-go` in the repository root.

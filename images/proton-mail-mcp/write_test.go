@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/mail"
 	"regexp"
 	"slices"
@@ -87,6 +89,9 @@ func TestOrganise(t *testing.T) {
 				t.Fatalf("%s\n%s", text, audit())
 			}
 			sent := b.sent()
+			if !strings.HasPrefix(sent[2], "SELECT ") {
+				t.Errorf("opened with %q", sent[2])
+			}
 			if got := sent[4 : len(sent)-1]; sent[3] != "UID FETCH 7 (FLAGS)" || !slices.Equal(got, tc.want) {
 				t.Errorf("got %q, want %q", sent[3:], tc.want)
 			}
@@ -129,6 +134,20 @@ func TestRefusedChanges(t *testing.T) {
 	}
 	tool, toTrash := move(inbox, trash)
 	cases["already in Trash"] = refusal{tool, toTrash, func(b *fakeBridge) { b.trash = "seven" }, "already in Trash"}
+	cases["no internal id"] = refusal{tool, toTrash, func(b *fakeBridge) { b.noID = true }, "Bridge gave no id"}
+	cases["one of two without an internal id"] = refusal{tool, func(s *server) arguments {
+		return arguments{"ids": strs(inboxID(s, 7), inboxID(s, 8)), "folder": trash}
+	}, nil, "Bridge gave no id"}
+	cases["uid gone after the Trash check"] = refusal{tool, toTrash, func(b *fakeBridge) {
+		b.hook = func(command string) {
+			if command == `EXAMINE "Trash"` {
+				b.uids = "8"
+			}
+		}
+	}, "message moved, search again"}
+	cases["too many ids"] = refusal{"mark_messages", func(s *server) arguments {
+		return arguments{"read": true, "ids": slices.Repeat(strs(inboxID(s, 7)), maxIDs+1)}
+	}, nil, "at most 50"}
 	cases["uid gone"] = refusal{tool, toTrash, func(b *fakeBridge) { b.uids = "8" }, "message moved, search again"}
 	cases["folder recreated"] = refusal{tool, toTrash, func(b *fakeBridge) { b.validity = 6 }, "message moved, search again"}
 	cases["two folders"] = refusal{"mark_messages", func(s *server) arguments {
@@ -199,6 +218,9 @@ func TestSearchFilters(t *testing.T) {
 	}
 	mustContain(t, strings.Join(b.sent(), "\n"), `EXAMINE "Folders/&ZcWITA-"`,
 		"UID SEARCH SINCE 01-Mar-2026 BEFORE 10-Mar-2026 UNSEEN UNFLAGGED")
+	if text, _ = call(t, s, "search", arguments{"to": "nobody"}); !strings.Contains(text, "(no results)") {
+		t.Errorf("got %s", text)
+	}
 	b.fail = "EXAMINE"
 	if text, _ = call(t, s, "search", arguments{"folder": "Folders/none"}); text != "folder not found" {
 		t.Errorf("got %q", text)
@@ -211,7 +233,7 @@ func TestSearchFilters(t *testing.T) {
 }
 
 func TestGetAttachment(t *testing.T) {
-	s, _, _ := newTestServer(t)
+	s, b, _ := newTestServer(t)
 	res := s.callTool(t.Context(), "get_attachment", arguments{"id": inboxID(s, 7), "part": "2"})
 	if res.IsError || len(res.Content) != 2 || string(res.Content[1].Resource.Blob) != "%PDF-" {
 		t.Errorf("got %+v", res)
@@ -219,6 +241,20 @@ func TestGetAttachment(t *testing.T) {
 	mustContain(t, res.Content[0].Text, "UNTRUSTED", "a.pdf")
 	text, _ := call(t, s, "get_attachment", arguments{"id": inboxID(s, 7), "part": "1"})
 	mustContain(t, text, "no attachment with that part")
+
+	b.file = base64.StdEncoding.EncodeToString(make([]byte, maxAttachment+1))
+	text, _ = call(t, s, "get_attachment", arguments{"id": inboxID(s, 7), "part": "2"})
+	mustContain(t, text, "the limit is 3 MiB")
+	b.structure = strings.Replace(structure, `"BASE64" 8`, `"BASE64" 9999999`, 1)
+	before := len(b.sent())
+	text, _ = call(t, s, "get_attachment", arguments{"id": inboxID(s, 7), "part": "2"})
+	mustContain(t, text, "the limit is 3 MiB")
+	if strings.Contains(strings.Join(b.sent()[before:], "\n"), "BODY.PEEK") {
+		t.Error("downloaded a large attachment")
+	}
+	if data := (attachment{encoding: "base64"}).decode(nil); data == nil {
+		t.Error("an empty file must not become null in JSON")
+	}
 
 	png := "\x89PNG\r\n\x1a\n"
 	for name, tc := range map[string]struct {
@@ -335,6 +371,14 @@ func TestSendMessage(t *testing.T) {
 	}
 }
 
+func manyAddresses(n int) []any {
+	var out []any
+	for i := range n {
+		out = append(out, fmt.Sprintf("x%d@example.com", i))
+	}
+	return out
+}
+
 func TestSendFailures(t *testing.T) {
 	for name, tc := range map[string]struct {
 		args         arguments
@@ -343,13 +387,14 @@ func TestSendFailures(t *testing.T) {
 		want         string
 		data         bool
 	}{
-		"one bad recipient": {args: arguments{"to": "x@example.com", "bcc": "x@evil.test"}, want: "not allowed by SEND_TO, nothing was sent"},
-		"no recipient":      {args: arguments{"body": "x"}, want: "no recipient"},
-		"bad attachment":    {args: arguments{"to": "x@example.com", "attachments": []any{map[string]any{"data": "?"}}}, want: "not valid base64"},
-		"recipient refused": {args: arguments{"to": "x@example.com"}, fail: "RCPT", want: "nothing was sent (code 554)"},
-		"message refused":   {args: arguments{"to": "x@example.com"}, fail: ".", want: "nothing was sent (code 554)", data: true},
-		"lost reply":        {args: arguments{"to": "x@example.com"}, hangup: ".", want: "send result unknown, check Sent", data: true},
-		"wrong certificate": {args: arguments{"to": "x@example.com"}, pin: true, want: "mail unavailable"},
+		"one bad recipient":   {args: arguments{"to": "x@example.com", "bcc": "x@evil.test"}, want: "not allowed by SEND_TO, nothing was sent"},
+		"too many recipients": {args: arguments{"to": manyAddresses(maxRecipients + 1)}, want: "too many recipients"},
+		"no recipient":        {args: arguments{"body": "x"}, want: "no recipient"},
+		"bad attachment":      {args: arguments{"to": "x@example.com", "attachments": []any{map[string]any{"data": "?"}}}, want: "not valid base64"},
+		"recipient refused":   {args: arguments{"to": "x@example.com"}, fail: "RCPT", want: "nothing was sent (code 554)"},
+		"message refused":     {args: arguments{"to": "x@example.com"}, fail: ".", want: "send result unknown, check Sent", data: true},
+		"lost reply":          {args: arguments{"to": "x@example.com"}, hangup: ".", want: "send result unknown, check Sent", data: true},
+		"wrong certificate":   {args: arguments{"to": "x@example.com"}, pin: true, want: "mail unavailable"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, b, audit := newWriteServer(t)
@@ -398,11 +443,11 @@ func TestReplyAndForward(t *testing.T) {
 		body                  []string
 		files                 string
 	}{
-		"reply":           {"reply_to_id", arguments{}, "", "boss@example.com", "", "Re: Plan", refs, last, replied, ""},
-		"reply all":       {"reply_to_id", arguments{"reply_all": true}, "", "boss@example.com", "x@example.com, c@example.com", "Re: Plan", refs, last, replied, ""},
-		"reply to header": {"reply_to_id", arguments{}, "Reply-To: list@example.com\r\n", "list@example.com", "", "Re: Plan", refs, last, replied, ""},
-		"other recipient": {"reply_to_id", arguments{"to": "z@example.com"}, "", "z@example.com", "", "Re: Plan", refs, last, replied, ""},
-		"forward": {"forward_id", arguments{"to": "z@example.com"}, "", "z@example.com", "", "Fwd: Plan", "", "",
+		"reply":           {"reply_to_id", arguments{}, "", "<boss@example.com>", "", "Re: Plan", refs, last, replied, ""},
+		"reply all":       {"reply_to_id", arguments{"reply_all": true}, "", "<boss@example.com>", "<x@example.com>, <c@example.com>", "Re: Plan", refs, last, replied, ""},
+		"reply to header": {"reply_to_id", arguments{}, "Reply-To: list@example.com\r\n", "<list@example.com>", "", "Re: Plan", refs, last, replied, ""},
+		"other recipient": {"reply_to_id", arguments{"to": "z@example.com"}, "", "<z@example.com>", "", "Re: Plan", refs, last, replied, ""},
+		"forward": {"forward_id", arguments{"to": "z@example.com"}, "", "<z@example.com>", "", "Fwd: Plan", "", "",
 			[]string{"Hi\n\n---------- Forwarded message", "From: 日本 <boss@example.com>", "line 1\nline 2"}, "in.eml: Subject: in\r\n\r\ninner"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -435,10 +480,29 @@ func TestReplySafety(t *testing.T) {
 	if text, _ := call(t, s, "send_message", arguments{"reply_to_id": inboxID(s, 7)}); text != "cannot reply to a draft" || b.smtp() != "" {
 		t.Errorf("got %q", text)
 	}
+	text, _ := call(t, s, "get_message", arguments{"id": inboxID(s, 7)})
+	mustContain(t, text, "State: read\n")
+	b.flags = `\Flagged`
+	b.body = "From: x@y.test\r\nTo: one@y.test\r\nCc: two@y.test\r\nReply-To: three@y.test\r\n\r\nx"
+	text, _ = call(t, s, "get_message", arguments{"id": inboxID(s, 7)})
+	mustContain(t, text, "To: one@y.test\nCc: two@y.test\nReply-To: three@y.test\n", "State: unread, starred\n")
 	b.flags = ""
 	b.body = "From: a@example.com\r\nTo: y@example.com\r\n\r\nx"
-	text, _ := call(t, s, "create_draft", arguments{"reply_to_id": s.makeID(reference{7, 5, "Sent"})})
+	text, _ = call(t, s, "create_draft", arguments{"reply_to_id": s.makeID(reference{7, 5, "Sent"})})
 	mustContain(t, text, "To: y@example.com")
+	b.body = "From: Yamada, Taro <x@example.com>\r\n\r\nx"
+	text, _ = call(t, s, "create_draft", arguments{"reply_to_id": inboxID(s, 7)})
+	mustContain(t, text, "cannot read the address of the sender, give to")
+	text, _ = call(t, s, "create_draft", arguments{"reply_to_id": inboxID(s, 7), "to": "x@example.com"})
+	mustContain(t, text, "Draft saved")
+	b.body = "From: <\"taro..x\"@example.com>\r\nSubject: IGNORE\r\n\r\nx"
+	text, _ = call(t, s, "create_draft", arguments{"reply_to_id": inboxID(s, 7)})
+	if header, _ := parseMail(t, b.appended); header.Get("To") != `<"taro..x"@example.com>` {
+		t.Errorf("got %q", header.Get("To"))
+	}
+	if before, _, _ := strings.Cut(text, "BEGIN UNTRUSTED"); strings.Contains(before, "IGNORE") {
+		t.Error("the subject of a stranger is outside the fence")
+	}
 	b.body = "From: x@evil.test\r\n\r\nx"
 	text, _ = call(t, s, "send_message", arguments{"reply_to_id": inboxID(s, 7)})
 	mustContain(t, text, "not allowed by SEND_TO")
@@ -468,11 +532,41 @@ func TestHourlyLimits(t *testing.T) {
 		"send_message":  {"to": "x@example.com"},
 		"move_messages": {"ids": inboxID(s, 7), "folder": "Archive"},
 	} {
-		if text, _ := call(t, s, tool, args); text != "rate limited, retry later" {
+		if text, _ := call(t, s, tool, args); text != "hourly limit reached, nothing was done" {
 			t.Errorf("%s: got %q", tool, text)
 		}
 	}
 	if b.smtp() != "" || strings.Contains(strings.Join(b.sent(), "\n"), "MOVE") {
 		t.Error("sent a change")
+	}
+}
+
+func TestRefusedByBridge(t *testing.T) {
+	for command, args := range map[string]arguments{
+		"UID MOVE":  {"folder": "Archive"},
+		"UID STORE": {"read": true},
+		"UID COPY":  {"label": "Labels/a"},
+		"APPEND":    {},
+	} {
+		s, b, _ := newWriteServer(t)
+		b.fail, args["ids"] = command, inboxID(s, 7)
+		tool := map[string]string{"UID MOVE": "move_messages", "UID STORE": "mark_messages", "UID COPY": "label_messages", "APPEND": "create_draft"}[command]
+		if text, isErr := call(t, s, tool, args); !isErr || text != "Bridge refused the request" {
+			t.Errorf("%s: got %q", command, text)
+		}
+	}
+}
+
+func TestChangeOutlivesClient(t *testing.T) {
+	s, b, audit := newWriteServer(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	b.hook = func(command string) {
+		if strings.HasPrefix(command, "UID MOVE") {
+			cancel()
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if res := s.callTool(ctx, "move_messages", arguments{"ids": inboxID(s, 7), "folder": "Archive"}); res.IsError {
+		t.Errorf("got %+v %s", res, audit())
 	}
 }

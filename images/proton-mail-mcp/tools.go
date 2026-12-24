@@ -23,7 +23,7 @@ const readTools = `
 {"name":"search","description":"Search one folder, newest first. Default: INBOX, last 30 days, 10 results. All terms must match.",
  "annotations":{"readOnlyHint":true},
  "inputSchema":{"type":"object","properties":{
-  "query":{"type":"string","description":"Text anywhere in the message."},
+  "query":{"type":"string","description":"Text in the message. Use one short word, because a phrase or a long number can be split in the source. For headers use from, to or subject."},
   "folder":{"type":"string","description":"Name from list_folders."},
   "from":{"type":"string"},"to":{"type":"string"},"subject":{"type":"string"},
   "unread":{"type":"boolean"},"starred":{"type":"boolean"},

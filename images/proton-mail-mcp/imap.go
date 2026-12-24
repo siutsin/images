@@ -284,7 +284,7 @@ func (s *session) read() (response, error) {
 		}
 		size, err := strconv.Atoi(resp.text[m[2]:m[3]])
 		if err != nil || size > maxLiteral {
-			return resp, errors.New("imap literal too large")
+			return resp, userError("message or attachment too large")
 		}
 		resp.text = resp.text[:m[0]]
 		literal := make([]byte, size)

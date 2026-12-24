@@ -308,7 +308,7 @@ func decodeBase64(body []byte) []byte {
 		}
 		return -1
 	}, body)
-	var out []byte
+	out := []byte{}
 	for run := range bytes.SplitSeq(clean, []byte("=")) {
 		if len(run)%4 == 1 {
 			run = run[:len(run)-1]

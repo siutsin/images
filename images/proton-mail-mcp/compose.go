@@ -189,32 +189,16 @@ func (s *server) reply(ctx context.Context, id string, all bool, out *outgoing) 
 	}
 	raw := row.literals[0]
 	header := readHeader(raw)
-	from, err := parseAddresses(header["from"])
-	if err != nil {
-		return err
-	}
-	to, err := parseAddresses(header["to"])
-	own := len(from) > 0 && len(without(from, s.cfg.user)) == 0
-	if err != nil && (all || own) {
-		return err
-	}
-	target, err := parseAddresses(header["reply-to"])
-	if err != nil {
-		return err
-	}
-	if len(target) == 0 {
-		target = from
-	}
-	if own {
-		target = to // A reply to sent mail goes to the same people.
-	}
 	if len(out.to) == 0 {
-		out.to = target
+		if out.to, err = s.replyTarget(header); err != nil {
+			return err
+		}
 	}
 	if all {
-		cc, err := parseAddresses(header["cc"])
-		if err != nil {
-			return err
+		to, toErr := parseAddresses(header["to"])
+		cc, ccErr := parseAddresses(header["cc"])
+		if toErr != nil || ccErr != nil {
+			return userError("cannot read all recipients, reply without reply_all and give to and cc")
 		}
 		out.cc = without(slices.Concat(out.cc, to, cc), s.cfg.user)
 	}
@@ -225,6 +209,25 @@ func (s *server) reply(ctx context.Context, id string, all bool, out *outgoing) 
 	quoted := strings.ReplaceAll(quote64K(raw), "\n", "\n> ")
 	out.body += "\n\nOn " + date + ", " + sender + " wrote:\n> " + quoted
 	return nil
+}
+
+// replyTarget returns Reply-To, or else From. A reply to sent mail goes to the
+// same people.
+func (s *server) replyTarget(header map[string]string) ([]string, error) {
+	from, fromErr := parseAddresses(header["from"])
+	own := len(from) > 0 && len(without(from, s.cfg.user)) == 0
+	key := "reply-to"
+	if own {
+		key = "to"
+	}
+	target, err := parseAddresses(header[key])
+	if err == nil && len(target) == 0 && !own {
+		target, err = from, fromErr
+	}
+	if err != nil {
+		return nil, userError("cannot read the address of the sender, give to")
+	}
+	return target, nil
 }
 
 func (s *server) forward(ctx context.Context, id string, out *outgoing) error {
@@ -265,6 +268,15 @@ func messageIDs(value string, limit int) []string {
 	return ids[max(0, len(ids)-limit):]
 }
 
+// addressList quotes a local part such as "a..b", which some old addresses have.
+func addressList(list []string) string {
+	out := make([]string, len(list))
+	for i, address := range list {
+		out[i] = (&mail.Address{Address: address}).String()
+	}
+	return strings.Join(out, ",\r\n ")
+}
+
 // build returns the message as RFC 5322 text. Bcc is not in it.
 func (s *server) build(o outgoing) ([]byte, error) {
 	var out bytes.Buffer
@@ -276,8 +288,8 @@ func (s *server) build(o outgoing) ([]byte, error) {
 	id := make([]byte, 16)
 	_, _ = rand.Read(id) // crypto/rand.Read never returns an error.
 	line("From", (&mail.Address{Name: s.cfg.fromName, Address: s.cfg.user}).String())
-	line("To", strings.Join(o.to, ",\r\n "))
-	line("Cc", strings.Join(o.cc, ",\r\n "))
+	line("To", addressList(o.to))
+	line("Cc", addressList(o.cc))
 	line("Subject", strings.ReplaceAll(mime.BEncoding.Encode("utf-8", o.subject), "?= =?", "?=\r\n =?"))
 	line("Date", time.Now().UTC().Format(time.RFC1123Z))
 	line("Message-ID", "<"+hex.EncodeToString(id)+s.cfg.user[strings.LastIndex(s.cfg.user, "@"):]+">")
@@ -370,7 +382,7 @@ func (s *server) createDraft(ctx context.Context, args arguments) (result, error
 		return res, err
 	}
 	defer imap.close()
-	res.text = "Draft saved.\n" + describe(out)
+	res.text = "Draft saved.\n" + fence(describe(out))
 	return res, imap.appendDraft(message)
 }
 
@@ -393,9 +405,9 @@ func (s *server) sendMessage(ctx context.Context, args arguments) (result, error
 		return res, err
 	}
 	if !allow(&s.sends, time.Hour, sendsPerHour, 1) {
-		return res, errRate
+		return res, errHourly
 	}
-	res.text = "Sent.\n" + describe(out)
+	res.text = "Sent.\n" + fence(describe(out))
 	return res, s.smtp(ctx, res.recipients, message)
 }
 
@@ -445,10 +457,7 @@ func (s *server) smtp(ctx context.Context, to []string, message []byte) error {
 		return errUnknown
 	}
 	if err = w.Close(); err != nil {
-		if _, refused := errors.AsType[*textproto.Error](err); refused {
-			return smtpError(err)
-		}
-		return errUnknown
+		return errUnknown // Bridge also refuses when it lost the answer of Proton.
 	}
 	return nil
 }
