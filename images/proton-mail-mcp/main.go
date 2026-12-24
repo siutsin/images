@@ -486,6 +486,8 @@ func main() {
 		Addr:        listenAddr(),
 		Handler:     s.handler(),
 		ReadTimeout: bodyTimeout,
+		// A client that stops reading must not keep its slot. Calls end before this.
+		WriteTimeout: 10 * time.Minute,
 	}
 	log.Fatal(srv.ListenAndServe())
 }
