@@ -24,19 +24,6 @@ lint-docker: ## Check Dockerfiles with hadolint
 	@find images -name Dockerfile -print0 | xargs -0 hadolint
 	@echo "Dockerfile linting passed!"
 
-.PHONY: lint-go
-lint-go: ## Check Go code with golangci-lint
-	@echo "Checking Go code..."
-	@command -v golangci-lint >/dev/null 2>&1 || { echo "golangci-lint is required; run mise install"; exit 1; }
-	@cd images/proton-mail-mcp && golangci-lint run ./...
-	@echo "Go linting passed!"
-
-.PHONY: test-go
-test-go: ## Test Go code
-	@echo "Testing Go code..."
-	@cd images/proton-mail-mcp && go test -race ./...
-	@echo "Go tests passed!"
-
 .PHONY: test
-test: lint-markdown lint-yaml lint-docker lint-zizmor lint-go test-go
+test: lint-markdown lint-yaml lint-docker lint-zizmor
 	@echo "All validation and quality checks passed!"

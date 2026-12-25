@@ -7,7 +7,6 @@ on:
     paths:
       - '.github/workflows/**'
       - '**/*.md'
-      - '.golangci.yaml'
       - '.markdownlint.json'
       - '.yamllint'
       - 'images/**'
@@ -55,10 +54,6 @@ jobs:
 
       - name: Setup mise
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-
-      - name: Test proton-mail-mcp
-        working-directory: images/proton-mail-mcp
-        run: go test ./...
 
       - name: Build changed images
         env:
