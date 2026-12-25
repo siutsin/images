@@ -1,4 +1,5 @@
 [tools]
+"aqua:aquasecurity/trivy" = "0.77.0"
 node = "26.15.1"
 "aqua:astral-sh/uv" = "0.14.0"
 "npm:markdownlint-cli" = "0.50.1"

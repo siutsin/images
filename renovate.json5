@@ -17,6 +17,11 @@
   ],
   "packageRules": [
     {
+      "description": "Each action has its own tags, such as setup-mise/v1.0.0.",
+      "matchPackageNames": ["siutsin/actions"],
+      "versioning": "regex:^(?<compatibility>.+)/v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
       "description": "CI actions and tools run with write tokens. A human merges those.",
       "matchManagers": ["github-actions", "mise"],
       "automerge": false
