@@ -18,11 +18,10 @@ RUN git clone https://github.com/squat/generic-device-plugin.git . \
 # Upstream's lockfile pins google.golang.org/grpc v1.53.0,
 # golang.org/x/net v0.7.0 and golang.org/x/text v0.7.0, which carry
 # critical and high-severity flaws, and its image was built with
-# Go 1.20.2. Bump only those three modules, to the smallest versions
-# that fix the findings. The Go 1.27.3 toolchain clears the standard library
-# findings. No source changes and no other direct dependency changes;
-# the bumps pull their transitive requirements up with them and raise
-# the go directive to 1.26.0.
+# Go 1.20.2. Bump only those three modules. The builder's Go clears the
+# standard library findings. No source changes and no other direct
+# dependency changes; the bumps pull their transitive requirements up
+# with them.
 RUN go get google.golang.org/grpc@v1.86.0 golang.org/x/net@v0.65.0 golang.org/x/text@v0.45.0 \
     && go mod tidy
 
