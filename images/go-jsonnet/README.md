@@ -6,7 +6,7 @@ Docker image for [go-jsonnet](https://github.com/google/go-jsonnet) - Go impleme
 
 The official go-jsonnet repository doesn't provide Docker images, and bitnami/jsonnet is no longer available, so this provides a containerised version.
 
-The builder uses Go 1.27.3, which blocks the compromised eMudhra intermediate CA certificates (CVE-2026-111943).
+The builder uses Go 1.27.3 or later, which blocks the compromised eMudhra intermediate CA certificates (CVE-2026-111943).
 
 ## License
 

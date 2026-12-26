@@ -17,13 +17,12 @@ published fix. Rather than
 wait for upstream to rebuild, this image rebuilds the same upstream
 commit from source:
 
-- Built with Go 1.27.3, which clears the standard library flaws.
+- Built with a current Go release, which clears the standard library flaws.
 - `google.golang.org/grpc`, `golang.org/x/net` and
-  `golang.org/x/text` are bumped to the smallest fixed versions
-  (v1.84.0, v0.60.0 and v0.42.0). The bumps are explicit in the
-  Dockerfile. No upstream source changes and no other direct
-  dependency changes; the bumps pull their transitive requirements
-  up with them and raise the go directive to 1.26.0.
+  `golang.org/x/text` are bumped to fixed versions. The Dockerfile
+  has the exact versions, and Renovate updates them. No upstream
+  source changes and no other direct dependency changes; the bumps
+  pull their transitive requirements up with them.
 - The version is pinned in `build.yaml` to the exact upstream commit
   the cluster runs, because upstream's newest tag is older than the
   deployed source.
