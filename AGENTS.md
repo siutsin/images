@@ -26,6 +26,8 @@ Each image must include:
     `npm-latest` for latest npm package version
   - `context`: build context path
   - `dockerfile`: Dockerfile path
+  - `version`: optional tag or commit to pin, instead of the latest one
+  - `platforms`: optional, `linux/amd64,linux/arm64` by default
 
 ## Commands
 
