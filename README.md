@@ -4,10 +4,10 @@ Containerised tools and utilities, published to GitHub Container Registry.
 
 ## Available images
 
-| Image                                                 | Description                                      |
-| ----------------------------------------------------- | ------------------------------------------------ |
-| [generic-device-plugin](images/generic-device-plugin) | Kubernetes device plugin for host devices        |
-| [go-jsonnet](images/go-jsonnet)                       | Go implementation of Jsonnet                     |
+| Image                                                 | Description                               |
+|-------------------------------------------------------|-------------------------------------------|
+| [generic-device-plugin](images/generic-device-plugin) | Kubernetes device plugin for host devices |
+| [go-jsonnet](images/go-jsonnet)                       | Go implementation of Jsonnet              |
 
 ## Usage
 
