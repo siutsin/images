@@ -74,17 +74,6 @@
       ],
       "datasourceTemplate": "go",
       "versioningTemplate": "semver"
-    },
-    {
-      "customType": "regex",
-      "description": "Watch the proton-bridge Dockerfile default ref. The publish workflow resolves the newest tag itself.",
-      "managerFilePatterns": ["/images/proton-bridge/Dockerfile$/"],
-      "matchStrings": [
-        "ARG UPSTREAM_REF=(?<currentValue>v[0-9]+(?:\\.[0-9]+)*)"
-      ],
-      "depNameTemplate": "ProtonMail/proton-bridge",
-      "datasourceTemplate": "github-tags",
-      "versioningTemplate": "semver"
     }
   ]
 }
