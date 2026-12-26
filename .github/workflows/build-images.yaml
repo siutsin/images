@@ -226,18 +226,11 @@ jobs:
   build:
     needs: discover
     if: needs.discover.outputs.matrix != '{"include":[]}'
-    concurrency:
-      group: build-image-${{ matrix.name }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     strategy:
       matrix: ${{ fromJson(needs.discover.outputs.matrix) }}
-
     permissions:
       contents: read
-      packages: write
-      id-token: write
-      attestations: write
 
     steps:
       - name: Clone the code
@@ -259,130 +252,72 @@ jobs:
           git -C upstream fetch -q --depth 1 origin "$REF"
           git -C upstream checkout -q FETCH_HEAD
 
-      - name: Generate tags
-        id: tags
+      - name: Check the shared build settings
         env:
-          IMAGE_NAME: ${{ matrix.name }}
-          UPSTREAM_TAG: ${{ matrix.tag }}
-          UPSTREAM_SHA: ${{ matrix.sha }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-          REPO: ${{ github.repository }}
+          CONTEXT: ${{ matrix.context }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          PLATFORMS: ${{ matrix.platforms }}
         run: |
-          # Build comma-separated tag list for the image:
-          #   latest                          (moving)
-          #   $upstreamTag                    (moving, tracks the version;
-          #                                    rebuilds move it on purpose
-          #                                    so digest pins can update)
-          #   $upstreamTag-$runId-$runAttempt-$sourceSha (unique per
-          #                                    build, so no rebuild
-          #                                    overwrites silently)
-          IMAGE="$REGISTRY/$REPO/$IMAGE_NAME"
-          TAGS="$IMAGE:latest,$IMAGE:$UPSTREAM_TAG"
-          if [ -n "$UPSTREAM_SHA" ]; then
-            TAGS="$TAGS,$IMAGE:$UPSTREAM_TAG-$RUN_ID-$RUN_ATTEMPT-${UPSTREAM_SHA:0:7}"
-          else
-            TAGS="$TAGS,$IMAGE:$UPSTREAM_TAG-$RUN_ID-$RUN_ATTEMPT"
+          if [[ "$DOCKERFILE" != "$CONTEXT/Dockerfile" || "$PLATFORMS" != "linux/amd64,linux/arm64" ]]; then
+            echo "::error::build-image requires the context Dockerfile and both Linux platforms"
+            exit 1
           fi
-          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Set up Trivy
+        uses: siutsin/actions/setup-mise@c9835afcb5408558075a38acfb0900dfa5f522d990681e7d384871f29801e036 # setup-mise/v1.0.0
+        with:
+          install_args: aqua:aquasecurity/trivy
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build and scan both platforms
+        id: build
+        uses: siutsin/actions/build-image@e38a25b0ffc1093a62309bc9bc84fa7a388b6911346466de1580827b6a2449a8 # build-image/v1.0.0
+        with:
+          context: ${{ matrix.context }}
+          upstream_ref: ${{ matrix.tag }}
+          upstream_sha: ${{ matrix.sha }}
 
-      - name: Build image for scanning
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.name }}
+          path: ${{ steps.build.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [discover, build]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.discover.outputs.matrix) }}
+    concurrency:
+      group: build-image-${{ matrix.name }}
+      queue: max
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ matrix.name }}
+          path: ${{ runner.temp }}/release
+
+      - name: Generate the unique build tag
+        id: tag
         env:
-          BUILD_CONTEXT: ${{ matrix.context }}
-          BUILD_DOCKERFILE: ${{ matrix.dockerfile }}
-          BUILD_UPSTREAM_REF: ${{ matrix.tag }}
-          BUILD_UPSTREAM_SHA: ${{ matrix.sha }}
-          IMAGE_NAME: ${{ matrix.name }}
+          VERSION: ${{ matrix.tag }}
+          SHA: ${{ matrix.sha }}
         run: |
-          # Scan the amd64 build before anything is pushed. The push
-          # build below reuses these layers from the local cache.
-          docker buildx build \
-            --platform linux/amd64 \
-            --build-arg "UPSTREAM_REF=$BUILD_UPSTREAM_REF" \
-            --build-arg "UPSTREAM_SHA=$BUILD_UPSTREAM_SHA" \
-            --file "$BUILD_DOCKERFILE" \
-            --tag "scan-$IMAGE_NAME:latest" \
-            --load \
-            "$BUILD_CONTEXT"
+          tag="$VERSION-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          echo "build_tag=$tag${SHA:+-${SHA:0:7}}" >> "$GITHUB_OUTPUT"
 
-      # Report only for now: current images carry fixable high findings
-      # in upstream Go modules, so failing on high would block every
-      # publish until those move. Fixable critical findings do fail.
-      - name: Scan image for high and critical vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      - uses: siutsin/actions/publish-image@3fbe3e8b3956032f2054b16ed047edb72afc641e847ec2b7225dcacdfd5d68ef # publish-image/v1.1.0
         with:
-          image-ref: scan-${{ matrix.name }}:latest
-          version: v0.77.0
-          format: table
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '0'
-
-      - name: Fail on fixable critical vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: scan-${{ matrix.name }}:latest
-          version: v0.77.0
-          format: table
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push
-        env:
-          BUILD_CONTEXT: ${{ matrix.context }}
-          BUILD_DOCKERFILE: ${{ matrix.dockerfile }}
-          BUILD_UPSTREAM_REF: ${{ matrix.tag }}
-          BUILD_UPSTREAM_SHA: ${{ matrix.sha }}
-          BUILD_TAGS: ${{ steps.tags.outputs.tags }}
-          BUILD_PLATFORMS: ${{ matrix.platforms }}
-        run: |
-          # Convert comma-separated tags into --tag arguments
-          IFS=',' read -ra TAG_LIST <<< "$BUILD_TAGS"
-          TAG_ARGS=()
-          for T in "${TAG_LIST[@]}"; do
-            TAG_ARGS+=(--tag "$T")
-          done
-
-          # Build multi-platform image and push to GHCR, with buildx
-          # provenance and SBOM attestations attached to the index.
-          docker buildx build \
-            --platform "$BUILD_PLATFORMS" \
-            --build-arg "UPSTREAM_REF=$BUILD_UPSTREAM_REF" \
-            --build-arg "UPSTREAM_SHA=$BUILD_UPSTREAM_SHA" \
-            --file "$BUILD_DOCKERFILE" \
-            "${TAG_ARGS[@]}" \
-            --provenance=mode=max \
-            --sbom=true \
-            --metadata-file /tmp/build-metadata.json \
-            --push \
-            "$BUILD_CONTEXT"
-
-      - name: Get pushed digest
-        id: digest
-        env:
-          IMAGE_NAME: ${{ matrix.name }}
-          REPO: ${{ github.repository }}
-        run: |
-          echo "image=$REGISTRY/$REPO/$IMAGE_NAME" >> "$GITHUB_OUTPUT"
-          echo "digest=$(jq -r '."containerimage.digest"' /tmp/build-metadata.json)" >> "$GITHUB_OUTPUT"
-
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ steps.digest.outputs.image }}
-          subject-digest: ${{ steps.digest.outputs.digest }}
-          push-to-registry: true
+          archive: ${{ runner.temp }}/release/image.tar
+          image: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.name }}
+          version: ${{ matrix.tag }}
+          build_tag: ${{ steps.tag.outputs.build_tag }}
+          overwrite: ${{ github.event_name == 'push' || github.event.schedule == '0 0 1 * *' || inputs.force }}
+          latest_for_sha: ${{ matrix.name == 'generic-device-plugin' }}
