@@ -252,17 +252,6 @@ jobs:
           git -C upstream fetch -q --depth 1 origin "$REF"
           git -C upstream checkout -q FETCH_HEAD
 
-      - name: Check the shared build settings
-        env:
-          CONTEXT: ${{ matrix.context }}
-          DOCKERFILE: ${{ matrix.dockerfile }}
-          PLATFORMS: ${{ matrix.platforms }}
-        run: |
-          if [[ "$DOCKERFILE" != "$CONTEXT/Dockerfile" || "$PLATFORMS" != "linux/amd64,linux/arm64" ]]; then
-            echo "::error::build-image requires the context Dockerfile and both Linux platforms"
-            exit 1
-          fi
-
       - name: Set up Trivy
         uses: siutsin/actions/setup-mise@c9835afcb5408558075a38acfb0900dfa5f522d990681e7d384871f29801e036 # setup-mise/v1.0.0
         with:
@@ -270,9 +259,13 @@ jobs:
 
       - name: Build and scan both platforms
         id: build
-        uses: siutsin/actions/build-image@e38a25b0ffc1093a62309bc9bc84fa7a388b6911346466de1580827b6a2449a8 # build-image/v1.0.0
+        uses: siutsin/actions/build-image@3e28fe5bcc4dee7f8c1f885f2644113b968c03e21ccd9b69c86c2534572d6c5a # build-image/v1.1.0
         with:
           context: ${{ matrix.context }}
+          dockerfile: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platforms }}
+          scanners: vuln,secret
+          report_unfixed: "false"
           upstream_ref: ${{ matrix.tag }}
           upstream_sha: ${{ matrix.sha }}
 
