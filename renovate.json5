@@ -47,7 +47,9 @@
       "description": "Home Assistant bumps the Dockerfile base and the build.yaml pin together in one pull request. A human merges those.",
       "matchPackageNames": ["ghcr.io/home-assistant/home-assistant"],
       "groupName": "Home Assistant",
-      "automerge": false
+      "automerge": false,
+      "minimumReleaseAge": "1 day",
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
     }
   ],
   "customManagers": [

@@ -52,9 +52,10 @@ Run the image and make sure that the web interface answers on port
 8123:
 
 ```bash
-docker run -d --name home-assistant -p 8123:8123 \
+docker run -d --rm --name home-assistant -p 8123:8123 \
   ghcr.io/siutsin/images/home-assistant:2026.12.4
-curl -fsS http://localhost:8123/
+curl -fsS --retry 60 --retry-delay 5 --retry-all-errors \
+  http://localhost:8123/
 docker stop home-assistant
 ```
 
