@@ -54,6 +54,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Set up Trivy
+        uses: siutsin/actions/setup-mise@3e28fe5bcc4dee7f8c1f885f2644113b968c03e21ccd9b69c86c2534572d6c5a # setup-mise/v1.1.0
+        with:
+          install_args: aqua:aquasecurity/trivy
+
       - name: Build changed images
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -91,4 +96,8 @@ jobs:
               --file "$DOCKERFILE" \
               --tag "pr-build-$NAME:latest" \
               "$CONTEXT"
+            # Report every severity and unfixed finding, but fail only on
+            # fixed CRITICAL findings, matching the publish scan defaults.
+            trivy image --scanners vuln,secret --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL "pr-build-$NAME:latest"
+            trivy image --scanners vuln,secret --severity CRITICAL --ignore-unfixed --exit-code 42 "pr-build-$NAME:latest"
           done

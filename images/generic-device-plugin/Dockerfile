@@ -29,7 +29,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
       -ldflags="-s -w -X github.com/squat/generic-device-plugin/version.Version=$UPSTREAM_REF" \
       -o /out/generic-device-plugin .
 
-FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
+FROM gcr.io/distroless/static-debian13@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
 
 ARG UPSTREAM_SHA=
 LABEL org.opencontainers.image.source="https://github.com/squat/generic-device-plugin" \
