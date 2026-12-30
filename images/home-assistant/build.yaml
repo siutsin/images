@@ -1,0 +1,7 @@
+upstream: https://github.com/home-assistant/core.git
+strategy: latest-tag
+# Pinned to match the digest-pinned FROM in the Dockerfile. Renovate
+# keeps the pin and the Dockerfile in sync.
+version: 2026.12.4
+context: images/home-assistant
+dockerfile: images/home-assistant/Dockerfile
