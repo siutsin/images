@@ -98,6 +98,6 @@ jobs:
               "$CONTEXT"
             # Report every severity and unfixed finding, but fail only on
             # fixed CRITICAL findings, matching the publish scan defaults.
-            trivy image --scanners vuln --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL "pr-build-$NAME:latest"
-            trivy image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 42 "pr-build-$NAME:latest"
+            trivy image --scanners vuln,secret --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL "pr-build-$NAME:latest"
+            trivy image --scanners vuln,secret --severity CRITICAL --ignore-unfixed --exit-code 42 "pr-build-$NAME:latest"
           done
