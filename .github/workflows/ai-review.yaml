@@ -19,7 +19,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: siutsin/actions/ai-review@113614d50f2be71193adf7b233ff4a1b5df50ad9586bac9cfdcd9a917112766e # v1.2.0
+      - uses: siutsin/actions/ai-review@113614d50f2be71193adf7b233ff4a1b5df50ad9586bac9cfdcd9a917112766e # ai-review/v1.2.0
         with:
           providers: codex
 
