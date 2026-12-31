@@ -307,7 +307,7 @@ jobs:
           tag="$VERSION-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           echo "build_tag=$tag${SHA:+-${SHA:0:7}}" >> "$GITHUB_OUTPUT"
 
-      - uses: siutsin/actions/publish-image@3e28fe5bcc4dee7f8c1f885f2644113b968c03e21ccd9b69c86c2534572d6c5a # publish-image/v1.2.0
+      - uses: siutsin/actions/publish-image@ad5d63e30dd20ee26253ab092ef5403b9b45a3ce24ec754cb7c52a3f1694847e # publish-image/v1.2.1
         with:
           archive: ${{ runner.temp }}/release/image.tar
           image: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.name }}
