@@ -42,6 +42,14 @@
       "description": "Hand-pinned deps move on purpose. A human merges those.",
       "matchManagers": ["custom.regex"],
       "automerge": false
+    },
+    {
+      "description": "Home Assistant bumps the Dockerfile base and the build.yaml pin together in one pull request. A human merges those.",
+      "matchPackageNames": ["ghcr.io/home-assistant/home-assistant"],
+      "groupName": "Home Assistant",
+      "automerge": false,
+      "minimumReleaseAge": "1 day",
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
     }
   ],
   "customManagers": [
@@ -70,6 +78,15 @@
       ],
       "datasourceTemplate": "go",
       "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "Watch the pinned Home Assistant version in build.yaml. It matches the digest-pinned FROM in the Dockerfile.",
+      "managerFilePatterns": ["/images/home-assistant/build\\.yaml$/"],
+      "matchStrings": ["version: (?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+      "depNameTemplate": "ghcr.io/home-assistant/home-assistant",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
     }
   ]
 }
