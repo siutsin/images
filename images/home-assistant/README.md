@@ -23,8 +23,9 @@ flaws.
   `Dockerfile`.
 - One build step, `apk upgrade --no-cache`, which updates the Alpine
   packages in the upstream image at build time.
-- OCI labels that record the upstream source and the source commit
-  the workflow built from.
+- OCI labels for the image description and for the source commit
+  the workflow built from. The publish workflow also sets the
+  `org.opencontainers.image.source` label to this repository.
 
 The wrapper does not change the upstream runtime. It does not set
 `ENTRYPOINT`, `CMD`, `USER`, `WORKDIR`, or `ENV`, so the upstream
